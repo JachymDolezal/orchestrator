@@ -28,13 +28,27 @@ def post_message(message: str):
 
 def read_stream():
     print("\n── SSE stream ──────────────────────────────")
+    in_text = False
+    event_type = None
     with httpx.stream("GET", f"{BASE}/chat/{SESSION}/stream", headers=HEADERS, timeout=60) as r:
         for line in r.iter_lines():
-            if not line or line.startswith(":"):
-                continue
-            print(line)
-            if '"session.completed"' in line or '"error"' in line:
-                break
+            if line.startswith("event:"):
+                event_type = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data = json.loads(line[len("data:"):].strip())
+                if event_type == "text_delta":
+                    if not in_text:
+                        print("text: ", end="", flush=True)
+                        in_text = True
+                    print(data.get("text", ""), end="", flush=True)
+                else:
+                    if in_text:
+                        print()
+                        in_text = False
+                    print(f"[{event_type}] {json.dumps(data)}")
+                    if event_type in ("session.completed", "error"):
+                        break
+                event_type = None
     print("── end ─────────────────────────────────────\n")
 
 
