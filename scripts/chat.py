@@ -7,9 +7,9 @@ Usage:
     python scripts/chat.py --base http://localhost:8000 --token dev-secret --session s1
 
 Environment variables (override defaults):
-    ORCHESTRATOR_BASE   base URL        (default: http://localhost:8000)
-    ORCHESTRATOR_TOKEN  bearer token    (default: dev-secret)
-    ORCHESTRATOR_SESSION session id     (default: s1)
+    ORCHESTRATOR_BASE    base URL       (default: http://localhost:8000)
+    ORCHESTRATOR_TOKEN   bearer token   (default: dev-secret)
+    ORCHESTRATOR_SESSION session id     (default: default)
 """
 
 import argparse
@@ -20,17 +20,17 @@ import sys
 import httpx
 
 
-# ── Config ──────────────────────────────────────────────────────────────────
+# ── Config ───────────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Chat with the orchestrator.")
-    p.add_argument("--base", default=os.getenv("ORCHESTRATOR_BASE", "http://localhost:8000"))
-    p.add_argument("--token", default=os.getenv("ORCHESTRATOR_TOKEN", "dev-secret"))
-    p.add_argument("--session", default=os.getenv("ORCHESTRATOR_SESSION", "s1"))
+    p.add_argument("--base",    default=os.getenv("ORCHESTRATOR_BASE",    "http://localhost:8000"))
+    p.add_argument("--token",   default=os.getenv("ORCHESTRATOR_TOKEN",   "dev-secret"))
+    p.add_argument("--session", default=os.getenv("ORCHESTRATOR_SESSION", "default"))
     return p.parse_args()
 
 
-# ── Output helpers ───────────────────────────────────────────────────────────
+# ── ANSI helpers ─────────────────────────────────────────────────────────────
 
 RESET  = "\033[0m"
 BOLD   = "\033[1m"
@@ -40,105 +40,132 @@ YELLOW = "\033[33m"
 RED    = "\033[31m"
 GREEN  = "\033[32m"
 
-def _colored(text: str, *codes: str) -> str:
+def c(text: str, *codes: str) -> str:
     if not sys.stdout.isatty():
         return text
     return "".join(codes) + text + RESET
 
 
+# ── SSE parser ───────────────────────────────────────────────────────────────
+# SSE events are separated by blank lines.  Each event may have multiple
+# field lines:  "id: …", "event: …", "data: …"
+# We accumulate fields until a blank line, then yield the parsed event.
+
+def iter_sse_events(lines):
+    """Yield (event_name, data_str) pairs from raw SSE line iterator."""
+    event_name = "message"
+    data_parts = []
+
+    for line in lines:
+        # httpx iter_lines strips the trailing \r\n but keeps leading content
+        if line.startswith(":"):
+            continue  # heartbeat / comment
+
+        if line == "":
+            # blank line → dispatch current event
+            if data_parts:
+                yield event_name, "\n".join(data_parts)
+            event_name = "message"
+            data_parts = []
+            continue
+
+        if ":" in line:
+            field, _, value = line.partition(":")
+            value = value.lstrip(" ")
+            if field == "event":
+                event_name = value
+            elif field == "data":
+                data_parts.append(value)
+            # id / retry fields are ignored for now
+        # lines without ':' are field names with empty value — ignore
+
+
 # ── HTTP helpers ─────────────────────────────────────────────────────────────
 
-def post_message(client: httpx.Client, base: str, session: str, message: str) -> None:
-    resp = client.post(f"{base}/chat/{session}/message", json={"message": message})
+def post_message(client: httpx.Client, base: str, session: str, message: str) -> bool:
+    try:
+        resp = client.post(f"{base}/chat/{session}/message", json={"message": message})
+    except httpx.ConnectError:
+        print(c(f"\n[connection error] Could not reach {base}", RED))
+        return False
+
     if resp.status_code == 409:
-        print(_colored("Agent is already running — please wait.", YELLOW))
-        sys.exit(1)
+        print(c("\n[busy] Agent is already running — please wait.", YELLOW))
+        return False
+    if resp.status_code == 401:
+        print(c("\n[auth error] Invalid token.", RED))
+        return False
     resp.raise_for_status()
+    return True
 
 
-def confirm_tool(client: httpx.Client, base: str, session: str, approved: bool) -> None:
+def post_confirm(client: httpx.Client, base: str, session: str, approved: bool) -> None:
     resp = client.post(f"{base}/chat/{session}/confirm", json={"approved": approved})
     resp.raise_for_status()
 
 
-# ── SSE stream reader ────────────────────────────────────────────────────────
+# ── Stream reader ────────────────────────────────────────────────────────────
 
 def read_stream(client: httpx.Client, base: str, session: str) -> None:
-    """
-    Read the SSE stream, printing output as it arrives.
-    Blocks until session.completed or error, pausing for tool approvals.
-    """
+    """Open the SSE stream and print events until session.completed or error."""
     in_assistant_turn = False
 
     with client.stream("GET", f"{base}/chat/{session}/stream", timeout=120) as r:
-        for raw_line in r.iter_lines():
-            if not raw_line or raw_line.startswith(":"):
-                continue  # heartbeat or blank
+        r.raise_for_status()
 
-            if not raw_line.startswith("data:"):
-                continue
-
+        for event_name, data_str in iter_sse_events(r.iter_lines()):
             try:
-                payload = json.loads(raw_line[len("data:"):].strip())
+                data = json.loads(data_str) if data_str else {}
             except json.JSONDecodeError:
                 continue
 
-            event = payload.get("event")
-            data  = payload.get("data", {})
-
-            if event == "text_delta":
+            if event_name == "text_delta":
                 text = data.get("text", "")
                 if not in_assistant_turn:
-                    print(_colored("\nAssistant: ", BOLD + CYAN), end="", flush=True)
+                    print(c("\nAssistant: ", BOLD + CYAN), end="", flush=True)
                     in_assistant_turn = True
                 print(text, end="", flush=True)
 
-            elif event == "tool_call.started":
+            elif event_name == "tool_call.started":
                 if in_assistant_turn:
-                    print()  # newline after streaming text
+                    print()
                     in_assistant_turn = False
                 tool = data.get("tool", "?")
                 args = json.dumps(data.get("args", {}), ensure_ascii=False)
-                print(_colored(f"\n[tool] {tool}({args})", DIM + YELLOW))
+                print(c(f"\n[tool] {tool}({args})", DIM + YELLOW))
 
-            elif event == "tool_call.result":
+            elif event_name == "tool_call.result":
                 result = data.get("result", "")
-                print(_colored(f"[result] {result}", DIM))
+                print(c(f"[result] {result[:200]}", DIM))
 
-            elif event == "approval_request.created":
+            elif event_name == "approval_request.created":
                 if in_assistant_turn:
                     print()
                     in_assistant_turn = False
                 tool = data.get("tool", "?")
                 risk = data.get("risk", "?")
-                print(_colored(f"\n[approval required] tool={tool}  risk={risk}", BOLD + YELLOW))
-                # Pause the stream and ask user
-                answer = _prompt_approval()
-                confirm_tool(client, base, session, approved=(answer == "y"))
-                # Continue reading
+                print(c(f"\n[approval required] tool={tool}  risk={risk}", BOLD + YELLOW))
+                try:
+                    answer = input(c("Approve? [y/N]: ", BOLD)).strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = "n"
+                approved = answer == "y"
+                post_confirm(client, base, session, approved)
 
-            elif event == "session.completed":
+            elif event_name == "session.completed":
                 if in_assistant_turn:
                     print()
                     in_assistant_turn = False
                 print()
                 break
 
-            elif event == "error":
+            elif event_name == "error":
                 if in_assistant_turn:
                     print()
                     in_assistant_turn = False
                 msg = data.get("message", "unknown error")
-                print(_colored(f"\n[error] {msg}", RED))
+                print(c(f"\n[error] {msg}", RED))
                 break
-
-
-def _prompt_approval() -> str:
-    try:
-        answer = input(_colored("Approve? [y/N]: ", BOLD)).strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        answer = "n"
-    return answer if answer in ("y", "n") else "n"
 
 
 # ── Main REPL ────────────────────────────────────────────────────────────────
@@ -147,30 +174,31 @@ def main() -> None:
     args = parse_args()
     headers = {"Authorization": f"Bearer {args.token}"}
 
-    print(_colored(f"Orchestrator chat  •  {args.base}  •  session={args.session}", DIM))
-    print(_colored("Type your message and press Enter. Ctrl+C or Ctrl+D to quit.\n", DIM))
+    print(c(f"Orchestrator chat  •  {args.base}  •  session={args.session}", DIM))
+    print(c("Type your message and press Enter.  Ctrl+C or Ctrl+D to quit.\n", DIM))
 
-    with httpx.Client(base_url=args.base, headers=headers, timeout=30) as client:
+    with httpx.Client(headers=headers, timeout=30) as client:
         while True:
             try:
-                user_input = input(_colored("You: ", BOLD + GREEN)).strip()
+                user_input = input(c("You: ", BOLD + GREEN)).strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 break
 
             if not user_input:
                 continue
-
             if user_input.lower() in ("/quit", "/exit", "exit", "quit"):
                 break
 
+            if not post_message(client, args.base, args.session, user_input):
+                continue
+
             try:
-                post_message(client, args.base, args.session, user_input)
                 read_stream(client, args.base, args.session)
             except httpx.HTTPStatusError as e:
-                print(_colored(f"[http error] {e.response.status_code}: {e.response.text}", RED))
+                print(c(f"[http error] {e.response.status_code}: {e.response.text}", RED))
             except httpx.ConnectError:
-                print(_colored(f"[connection error] Could not reach {args.base}", RED))
+                print(c(f"[connection error] Could not reach {args.base}", RED))
 
 
 if __name__ == "__main__":
