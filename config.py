@@ -10,3 +10,4 @@ class Settings(BaseSettings):
     MCP_SERVER_URL: str = "http://localhost:8001"
     HOST_URL: str = "0.0.0.0"
     PORT: int = 8000
+    DATABASE_URL: str = ""  # postgresql+asyncpg://user:pass@host/db — empty = in-memory store

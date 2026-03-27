@@ -1,8 +1,8 @@
-"""Shared FastAPI dependencies — auth and session resolution."""
+"""Shared FastAPI dependencies — auth, store, and session resolution."""
 
 from typing import Optional
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 
 from config import Settings
 from core.session import Session
@@ -15,7 +15,12 @@ async def require_auth(authorization: Optional[str] = Header(None)) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
-def get_session(request: Request) -> Session:
-    # Single session for MVP — session_id path param is accepted but ignored.
-    # Replace with a proper session store when persistence is added.
-    return request.app.state.session
+def get_store(request: Request):
+    return request.app.state.store
+
+
+async def get_session(session_id: str, store=Depends(get_store)) -> Session:
+    session = await store.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    return session

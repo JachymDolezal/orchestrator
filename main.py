@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 
@@ -5,16 +7,30 @@ from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
 from api.routes.sessions import router as sessions_router
 from config import Settings
-from core.session import Session
 
 settings = Settings()
 
-app = FastAPI(title="Orchestrator")
 
-# MVP: single in-memory session.
-# Replace with a session store (PostgreSQL-backed) when persistence is added.
-app.state.session = Session("default")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if settings.DATABASE_URL:
+        from core.store import PostgresSessionStore
+        store = PostgresSessionStore(settings.DATABASE_URL)
+        await store.init()
+        print(f"[db] connected to postgres")
+    else:
+        from core.store import InMemorySessionStore
+        store = InMemorySessionStore()
+        print("[db] using in-memory store (DATABASE_URL not set)")
 
+    app.state.store = store
+    yield
+
+    if hasattr(store, "close"):
+        await store.close()
+
+
+app = FastAPI(title="Orchestrator", lifespan=lifespan)
 app.include_router(chat_router)
 app.include_router(sessions_router)
 app.include_router(approvals_router)

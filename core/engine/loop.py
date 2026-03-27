@@ -1,6 +1,9 @@
 """Main agentic loop — drives one full user turn from message to completion."""
 
+from __future__ import annotations
+
 import asyncio
+from typing import TYPE_CHECKING
 
 from core.engine.llm import stream_llm
 from core.engine.tools import handle_tool
@@ -9,16 +12,21 @@ from core.session import Session
 from models.events import ErrorEvent, ErrorPayload, SessionCompletedEvent, SessionCompletedPayload
 from models.messages import ModelMessage, Role
 
+if TYPE_CHECKING:
+    from core.store import InMemorySessionStore, PostgresSessionStore
+    SessionStore = InMemorySessionStore | PostgresSessionStore
+
 MAX_ITERATIONS = 10
 
 
-async def run(session: Session, user_message: str) -> None:
+async def run(session: Session, user_message: str, store) -> None:
     """
     Entry point called by the route handler.
     Appends the user message, runs the LLM loop, and emits SSE events throughout.
     """
     try:
-        session.messages.append(ModelMessage(role=Role.user, content=user_message))
+        msg = ModelMessage(role=Role.user, content=user_message)
+        await store.add_message(session.session_id, msg)
 
         tools, risk_map = await mcp_client.list_tools()
 
@@ -26,17 +34,16 @@ async def run(session: Session, user_message: str) -> None:
             text_buffer, tool_call_buffer, finish_reason = await stream_llm(session, tools)
 
             if finish_reason == "tool_calls" and tool_call_buffer:
-                await handle_tool(session, tool_call_buffer, risk_map)
+                await handle_tool(session, tool_call_buffer, risk_map, store)
             else:
                 if text_buffer:
-                    session.messages.append(
-                        ModelMessage(role=Role.assistant, content=text_buffer)
-                    )
-                session.set_state("completed")
+                    final_msg = ModelMessage(role=Role.assistant, content=text_buffer)
+                    await store.add_message(session.session_id, final_msg)
+                await store.set_state(session.session_id, "completed")
                 await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                 return
 
-        session.set_state("completed")
+        await store.set_state(session.session_id, "completed")
         await session.emit(
             SessionCompletedEvent(data=SessionCompletedPayload(message="Max iterations reached."))
         )
@@ -44,7 +51,7 @@ async def run(session: Session, user_message: str) -> None:
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        session.set_state("error")
+        await store.set_state(session.session_id, "error")
         await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
     finally:
         if session.approval_future and not session.approval_future.done():

@@ -1,0 +1,205 @@
+"""
+Session store — abstracts over in-memory and PostgreSQL backends.
+
+InMemorySessionStore  — default, no external dependency
+PostgresSessionStore  — requires DATABASE_URL to be set
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from sqlalchemy import text
+
+from core.session import Session
+from models.messages import ModelMessage, Role
+
+
+@dataclass
+class SessionSummary:
+    session_id: str
+    state: str
+    created_at: datetime
+    message_count: int = 0
+
+
+# ── In-memory store ───────────────────────────────────────────────────────────
+
+class InMemorySessionStore:
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, Session] = {}
+        self._created_at: dict[str, datetime] = {}
+
+    async def create_session(self, session_id: str | None = None) -> Session:
+        sid = session_id or str(uuid.uuid4())
+        session = Session(sid)
+        self._sessions[sid] = session
+        self._created_at[sid] = datetime.now(timezone.utc)
+        return session
+
+    async def get_session(self, session_id: str) -> Session | None:
+        return self._sessions.get(session_id)
+
+    async def list_sessions(self) -> list[SessionSummary]:
+        return [
+            SessionSummary(
+                session_id=sid,
+                state=s.state,
+                created_at=self._created_at[sid],
+                message_count=len(s.messages),
+            )
+            for sid, s in self._sessions.items()
+        ]
+
+    async def delete_session(self, session_id: str) -> None:
+        self._sessions.pop(session_id, None)
+        self._created_at.pop(session_id, None)
+
+    async def add_message(self, session_id: str, message: ModelMessage) -> None:
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.messages.append(message)
+
+    async def set_state(self, session_id: str, state: str) -> None:
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.state = state
+
+
+# ── PostgreSQL store ──────────────────────────────────────────────────────────
+
+class PostgresSessionStore:
+
+    def __init__(self, database_url: str) -> None:
+        from db.database import get_engine
+        self._engine = get_engine(database_url)
+        # Hot cache: keeps runtime Session objects (asyncio queues/tasks) in memory
+        self._cache: dict[str, Session] = {}
+
+    async def init(self) -> None:
+        from db.database import init_db
+        await init_db(self._engine)
+
+    async def close(self) -> None:
+        from db.database import close_db
+        await close_db(self._engine)
+
+    async def create_session(self, session_id: str | None = None) -> Session:
+        sid = session_id or str(uuid.uuid4())
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO sessions (id, state) VALUES (:id, 'active')"),
+                {"id": sid},
+            )
+        session = Session(sid)
+        self._cache[sid] = session
+        return session
+
+    async def get_session(self, session_id: str) -> Session | None:
+        # Return from hot cache if available (running session)
+        if session_id in self._cache:
+            return self._cache[session_id]
+
+        # Otherwise load from DB (e.g. after restart)
+        async with self._engine.connect() as conn:
+            row = await conn.execute(
+                text("SELECT id, state FROM sessions WHERE id = :id"),
+                {"id": session_id},
+            )
+            record = row.mappings().first()
+
+        if record is None:
+            return None
+
+        session = Session(session_id)
+        session.state = record["state"]
+        session.messages = await self._load_messages(session_id)
+        self._cache[session_id] = session
+        return session
+
+    async def list_sessions(self) -> list[SessionSummary]:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(text("""
+                SELECT s.id, s.state, s.created_at,
+                       COUNT(m.id) AS message_count
+                FROM sessions s
+                LEFT JOIN messages m ON m.session_id = s.id
+                GROUP BY s.id
+                ORDER BY s.created_at DESC
+            """))
+        return [
+            SessionSummary(
+                session_id=r["id"],
+                state=r["state"],
+                created_at=r["created_at"],
+                message_count=r["message_count"],
+            )
+            for r in rows.mappings()
+        ]
+
+    async def delete_session(self, session_id: str) -> None:
+        self._cache.pop(session_id, None)
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM sessions WHERE id = :id"),
+                {"id": session_id},
+            )
+
+    async def add_message(self, session_id: str, message: ModelMessage) -> None:
+        # Keep in-memory list up to date
+        if session_id in self._cache:
+            self._cache[session_id].messages.append(message)
+
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("""
+                    INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id)
+                    VALUES (:session_id, :role, :content, :tool_calls, :tool_call_id)
+                """),
+                {
+                    "session_id": session_id,
+                    "role": message.role.value,
+                    "content": message.content,
+                    "tool_calls": json.dumps(message.tool_calls) if message.tool_calls else None,
+                    "tool_call_id": message.tool_call_id,
+                },
+            )
+            await conn.execute(
+                text("UPDATE sessions SET updated_at = now() WHERE id = :id"),
+                {"id": session_id},
+            )
+
+    async def set_state(self, session_id: str, state: str) -> None:
+        if session_id in self._cache:
+            self._cache[session_id].state = state
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE sessions SET state = :state, updated_at = now() WHERE id = :id"),
+                {"state": state, "id": session_id},
+            )
+
+    async def _load_messages(self, session_id: str) -> list[ModelMessage]:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text("""
+                    SELECT role, content, tool_calls, tool_call_id
+                    FROM messages WHERE session_id = :sid ORDER BY id
+                """),
+                {"sid": session_id},
+            )
+            # fetchall() while connection is still open; asyncpg deserialises
+            # JSONB columns to Python objects automatically — no json.loads needed
+            records = rows.mappings().fetchall()
+        return [
+            ModelMessage(
+                role=Role(r["role"]),
+                content=r["content"],
+                tool_calls=r["tool_calls"] if r["tool_calls"] else None,
+                tool_call_id=r["tool_call_id"],
+            )
+            for r in records
+        ]

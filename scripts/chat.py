@@ -168,6 +168,34 @@ def read_stream(client: httpx.Client, base: str, session: str) -> None:
                 break
 
 
+# ── History loader ────────────────────────────────────────────────────────────
+
+def load_history(client: httpx.Client, base: str, session: str) -> None:
+    """Fetch and print previous messages for this session."""
+    try:
+        resp = client.get(f"{base}/sessions/{session}")
+        if resp.status_code == 404:
+            return  # new session, nothing to show
+        resp.raise_for_status()
+        data = resp.json()
+        messages = data.get("messages", [])
+        if not messages:
+            return
+        print(c(f"── history ({len(messages)} messages) ───────────────────────", DIM))
+        for msg in messages:
+            role = msg.get("role", "?")
+            content = msg.get("content") or ""
+            if not content:
+                continue
+            if role == "user":
+                print(c("You: ", BOLD + GREEN) + content)
+            elif role == "assistant":
+                print(c("Assistant: ", BOLD + CYAN) + content)
+        print(c("── continuing ───────────────────────────────────────────\n", DIM))
+    except Exception:
+        pass  # history is best-effort
+
+
 # ── Main REPL ────────────────────────────────────────────────────────────────
 
 def main() -> None:
@@ -178,6 +206,7 @@ def main() -> None:
     print(c("Type your message and press Enter.  Ctrl+C or Ctrl+D to quit.\n", DIM))
 
     with httpx.Client(headers=headers, timeout=30) as client:
+        load_history(client, args.base, args.session)
         while True:
             try:
                 user_input = input(c("You: ", BOLD + GREEN)).strip()
