@@ -1,5 +1,6 @@
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
@@ -10,6 +11,14 @@ from core.session import Session
 settings = Settings()
 
 app = FastAPI(title="Orchestrator")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # MVP: single in-memory session.
 # Replace with a session store (PostgreSQL-backed) when persistence is added.

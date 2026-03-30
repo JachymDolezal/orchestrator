@@ -10,3 +10,4 @@ class Settings(BaseSettings):
     MCP_SERVER_URL: str = "http://localhost:8001"
     HOST_URL: str = "0.0.0.0"
     PORT: int = 8000
+    CORS_ORIGINS: list[str] = ["*"]

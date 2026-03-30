@@ -32,6 +32,13 @@ API_KEY=dev-secret
 DATABASE_URL=postgresql+asyncpg://orchestrator:orchestrator@localhost:5432/orchestrator
 ```
 
+### CORS
+
+By default all origins are allowed (`*`). To restrict to specific origins set `CORS_ORIGINS` in `.env`:
+```
+CORS_ORIGINS=["http://localhost:3000","https://app.example.com"]
+```
+
 **3. Install dependencies**
 ```bash
 uv sync
