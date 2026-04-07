@@ -39,6 +39,30 @@ _CREATE_STATEMENTS = [
     CREATE INDEX IF NOT EXISTS idx_messages_session
         ON messages (session_id, id)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS approval_requests (
+        id            TEXT        PRIMARY KEY,
+        session_id    TEXT        NOT NULL,
+        call_id       TEXT        NOT NULL,
+        tool_name     TEXT        NOT NULL,
+        tool_args     JSONB       NOT NULL,
+        risk          TEXT        NOT NULL,
+        approver_role TEXT        NOT NULL,
+        status        TEXT        NOT NULL DEFAULT 'pending',
+        decided_by    TEXT,
+        patched_args  JSONB,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at    TIMESTAMPTZ
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_approvals_session
+        ON approval_requests (session_id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_approvals_role_status
+        ON approval_requests (approver_role, status)
+    """,
 ]
 
 

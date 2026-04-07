@@ -10,12 +10,16 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import text
 
+from config import Settings
 from core.session import Session
+from models.approvals import ApprovalRecord
 from models.messages import ModelMessage, Role
+
+settings = Settings()
 
 
 @dataclass
@@ -33,6 +37,7 @@ class InMemorySessionStore:
     def __init__(self) -> None:
         self._sessions: dict[str, Session] = {}
         self._created_at: dict[str, datetime] = {}
+        self._approvals: dict[str, ApprovalRecord] = {}
 
     async def create_session(self, session_id: str | None = None) -> Session:
         sid = session_id or str(uuid.uuid4())
@@ -60,14 +65,66 @@ class InMemorySessionStore:
         self._created_at.pop(session_id, None)
 
     async def add_message(self, session_id: str, message: ModelMessage) -> None:
-        session = self._sessions.get(session_id)
-        if session is not None:
-            session.messages.append(message)
+        pass  # in-memory list is managed directly by the caller via session.messages
 
     async def set_state(self, session_id: str, state: str) -> None:
         session = self._sessions.get(session_id)
         if session is not None:
             session.state = state
+
+    # ── Approval CRUD (in-memory) ─────────────────────────────────────────────
+
+    async def create_approval(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        tool_args: dict,
+        risk: str,
+        approver_role: str,
+    ) -> ApprovalRecord:
+        approval_id = str(uuid.uuid4())
+        expires_at = None
+        if settings.APPROVAL_TIMEOUT_SECONDS:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.APPROVAL_TIMEOUT_SECONDS)
+        record = ApprovalRecord(
+            id=approval_id,
+            session_id=session_id,
+            call_id=call_id,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            risk=risk,
+            approver_role=approver_role,
+            status="pending",
+            created_at=datetime.now(timezone.utc),
+            expires_at=expires_at,
+        )
+        self._approvals[approval_id] = record
+        return record
+
+    async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
+        return self._approvals.get(approval_id)
+
+    async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]:
+        return [
+            r for r in self._approvals.values()
+            if r.status == "pending" and r.approver_role == approver_role
+        ]
+
+    async def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str,
+        patched_args: dict | None = None,
+    ) -> ApprovalRecord | None:
+        record = self._approvals.get(approval_id)
+        if record is None or record.status != "pending":
+            return None
+        record.status = "approved" if approved else "rejected"
+        record.decided_by = decided_by
+        record.patched_args = patched_args
+        return record
 
 
 # ── PostgreSQL store ──────────────────────────────────────────────────────────
@@ -150,10 +207,7 @@ class PostgresSessionStore:
             )
 
     async def add_message(self, session_id: str, message: ModelMessage) -> None:
-        # Keep in-memory list up to date
-        if session_id in self._cache:
-            self._cache[session_id].messages.append(message)
-
+        # In-memory list is managed by the caller — only persist to DB here
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
@@ -181,6 +235,124 @@ class PostgresSessionStore:
                 text("UPDATE sessions SET state = :state, updated_at = now() WHERE id = :id"),
                 {"state": state, "id": session_id},
             )
+
+    # ── Approval CRUD (postgres) ──────────────────────────────────────────────
+
+    async def create_approval(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        tool_args: dict,
+        risk: str,
+        approver_role: str,
+    ) -> ApprovalRecord:
+        approval_id = str(uuid.uuid4())
+        expires_at = None
+        if settings.APPROVAL_TIMEOUT_SECONDS:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.APPROVAL_TIMEOUT_SECONDS)
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("""
+                    INSERT INTO approval_requests
+                        (id, session_id, call_id, tool_name, tool_args, risk, approver_role, expires_at)
+                    VALUES
+                        (:id, :session_id, :call_id, :tool_name, :tool_args, :risk, :approver_role, :expires_at)
+                """),
+                {
+                    "id": approval_id,
+                    "session_id": session_id,
+                    "call_id": call_id,
+                    "tool_name": tool_name,
+                    "tool_args": json.dumps(tool_args),
+                    "risk": risk,
+                    "approver_role": approver_role,
+                    "expires_at": expires_at,
+                },
+            )
+        return ApprovalRecord(
+            id=approval_id,
+            session_id=session_id,
+            call_id=call_id,
+            tool_name=tool_name,
+            tool_args=tool_args,
+            risk=risk,
+            approver_role=approver_role,
+            status="pending",
+            created_at=datetime.now(timezone.utc),
+            expires_at=expires_at,
+        )
+
+    async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT * FROM approval_requests WHERE id = :id"),
+                {"id": approval_id},
+            )
+            record = rows.mappings().first()
+        if record is None:
+            return None
+        return ApprovalRecord(
+            id=record["id"],
+            session_id=record["session_id"],
+            call_id=record["call_id"],
+            tool_name=record["tool_name"],
+            tool_args=record["tool_args"],
+            risk=record["risk"],
+            approver_role=record["approver_role"],
+            status=record["status"],
+            created_at=record["created_at"],
+            decided_by=record["decided_by"],
+            patched_args=record["patched_args"],
+            expires_at=record["expires_at"],
+        )
+
+    async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text("""
+                    SELECT * FROM approval_requests
+                    WHERE approver_role = :role AND status = 'pending'
+                    ORDER BY created_at
+                """),
+                {"role": approver_role},
+            )
+            records = rows.mappings().fetchall()
+        return [
+            ApprovalRecord(
+                id=r["id"], session_id=r["session_id"], call_id=r["call_id"],
+                tool_name=r["tool_name"], tool_args=r["tool_args"], risk=r["risk"],
+                approver_role=r["approver_role"], status=r["status"],
+                created_at=r["created_at"], decided_by=r["decided_by"],
+                patched_args=r["patched_args"], expires_at=r["expires_at"],
+            )
+            for r in records
+        ]
+
+    async def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str,
+        patched_args: dict | None = None,
+    ) -> ApprovalRecord | None:
+        status = "approved" if approved else "rejected"
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("""
+                    UPDATE approval_requests
+                    SET status = :status, decided_by = :decided_by,
+                        patched_args = :patched_args
+                    WHERE id = :id AND status = 'pending'
+                """),
+                {
+                    "id": approval_id,
+                    "status": status,
+                    "decided_by": decided_by,
+                    "patched_args": json.dumps(patched_args) if patched_args else None,
+                },
+            )
+        return await self.get_approval(approval_id)
 
     async def _load_messages(self, session_id: str) -> list[ModelMessage]:
         async with self._engine.connect() as conn:

@@ -145,12 +145,24 @@ def read_stream(client: httpx.Client, base: str, session: str) -> None:
                 tool = data.get("tool", "?")
                 risk = data.get("risk", "?")
                 print(c(f"\n[approval required] tool={tool}  risk={risk}", BOLD + YELLOW))
-                try:
-                    answer = input(c("Approve? [y/N]: ", BOLD)).strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    answer = "n"
-                approved = answer == "y"
-                post_confirm(client, base, session, approved)
+                if risk == "high":
+                    print(c("[waiting] Approval delegated to external approver (see webhook_approver terminal)…", DIM + YELLOW))
+                else:
+                    try:
+                        answer = input(c("Approve? [y/N]: ", BOLD)).strip().lower()
+                    except (EOFError, KeyboardInterrupt):
+                        answer = "n"
+                    approved = answer == "y"
+                    post_confirm(client, base, session, approved)
+
+            elif event_name == "approval_request.resolved":
+                if in_assistant_turn:
+                    print()
+                    in_assistant_turn = False
+                decision = data.get("decision", "?")
+                decided_by = data.get("decided_by", "?")
+                color = GREEN if decision == "approved" else RED
+                print(c(f"[approval {decision}] by {decided_by}", BOLD + color))
 
             elif event_name == "session.completed":
                 if in_assistant_turn:

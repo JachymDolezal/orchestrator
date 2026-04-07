@@ -14,7 +14,7 @@ _risk_map_cache: dict[str, str] | None = None
 # Fallback risk levels for tools that don't declare risk in their manifest.
 _STATIC_RISK_MAP: dict[str, str] = {
     "get_weather": "low",
-    "send_alert": "medium",
+    "send_alert": "high",
 }
 
 
