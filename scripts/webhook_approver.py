@@ -210,12 +210,14 @@ def main() -> None:
             except queue.Empty:
                 continue
 
-            approval_id = payload.get("approval_id", "?")
-            session_id  = payload.get("session_id", "?")
-            tool        = payload.get("tool", "?")
-            args_data   = payload.get("args", {})
-            risk        = payload.get("risk", "?")
-            role        = payload.get("approver_role", "?")
+            approval_id     = payload.get("approval_id", "?")
+            session_id      = payload.get("session_id", "?")
+            tool            = payload.get("tool", "?")
+            args_data       = payload.get("args", {})
+            policy          = payload.get("policy", {})
+            risk            = payload.get("risk", policy.get("risk", "?"))
+            role            = payload.get("approver_role", policy.get("approver_role", "?"))
+            approval_policy = policy.get("approval_policy", "")
 
             print(c("─" * 55, YELLOW))
             print(c("  APPROVAL REQUEST", BOLD + YELLOW))
@@ -225,6 +227,8 @@ def main() -> None:
             print(c(f"  Args        {json.dumps(args_data, ensure_ascii=False)}", DIM))
             print(c(f"  Risk        {risk}", BOLD + RED if risk == "high" else BOLD))
             print(c(f"  Needs role  {role}", DIM))
+            if approval_policy:
+                print(c(f"  Policy      {approval_policy}", DIM))
             print(c("─" * 55, YELLOW))
 
             try:

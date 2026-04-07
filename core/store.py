@@ -82,6 +82,7 @@ class InMemorySessionStore:
         tool_args: dict,
         risk: str,
         approver_role: str,
+        tool_metadata: dict | None = None,
     ) -> ApprovalRecord:
         approval_id = str(uuid.uuid4())
         expires_at = None
@@ -98,6 +99,7 @@ class InMemorySessionStore:
             status="pending",
             created_at=datetime.now(timezone.utc),
             expires_at=expires_at,
+            tool_metadata=tool_metadata or {},
         )
         self._approvals[approval_id] = record
         return record
@@ -246,6 +248,7 @@ class PostgresSessionStore:
         tool_args: dict,
         risk: str,
         approver_role: str,
+        tool_metadata: dict | None = None,
     ) -> ApprovalRecord:
         approval_id = str(uuid.uuid4())
         expires_at = None
@@ -281,6 +284,7 @@ class PostgresSessionStore:
             status="pending",
             created_at=datetime.now(timezone.utc),
             expires_at=expires_at,
+            tool_metadata=tool_metadata or {},
         )
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:

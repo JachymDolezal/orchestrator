@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
@@ -17,3 +17,6 @@ class ApprovalRecord:
     decided_by: Optional[str] = None
     patched_args: Optional[dict] = None
     expires_at: Optional[datetime] = None
+    # Full policy metadata from the tool's ::policy:: annotation.
+    # Not persisted to DB — re-derived from the MCP server on resume.
+    tool_metadata: dict = field(default_factory=dict)

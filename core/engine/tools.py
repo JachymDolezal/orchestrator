@@ -26,10 +26,6 @@ from models.messages import ModelMessage, Role, ToolCallInfo
 
 settings = Settings()
 
-# Default approver role for high-risk tools.
-# Later this will come from the tool's escalation_policy metadata.
-DEFAULT_ESCALATION_ROLE = "manager"
-
 
 async def handle_tool(
     session: Session,
@@ -113,7 +109,8 @@ async def _escalate(
     Restart-safe: if the server restarts, the /respond endpoint injects
     the result directly and relaunches the loop.
     """
-    approver_role = DEFAULT_ESCALATION_ROLE
+    policy = mcp_client.get_tool_policy(tool_name)
+    approver_role = policy.get("approver_role", "")
 
     approval = await store.create_approval(
         session_id=session.session_id,
@@ -122,6 +119,7 @@ async def _escalate(
         tool_args=tool_args,
         risk=risk,
         approver_role=approver_role,
+        tool_metadata=policy,
     )
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
@@ -137,7 +135,7 @@ async def _escalate(
     )))
 
     asyncio.create_task(_fire_webhook(
-        approval.id, session.session_id, tool_name, tool_args, risk, approver_role,
+        approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
     outcome: dict = await session.approval_future
@@ -164,8 +162,7 @@ async def _fire_webhook(
     session_id: str,
     tool_name: str,
     tool_args: dict,
-    risk: str,
-    approver_role: str,
+    policy: dict,
 ) -> None:
     if not settings.WEBHOOK_URL:
         return
@@ -175,8 +172,10 @@ async def _fire_webhook(
         "session_id": session_id,
         "tool": tool_name,
         "args": tool_args,
-        "risk": risk,
-        "approver_role": approver_role,
+        # Top-level fields for convenience — the full policy dict is also included
+        "risk": policy.get("risk", "high"),
+        "approver_role": policy.get("approver_role", ""),
+        "policy": policy,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     body = json.dumps(payload)
