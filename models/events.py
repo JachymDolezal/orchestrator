@@ -63,6 +63,48 @@ class ErrorPayload(BaseModel):
     message: str
 
 
+# ── Plan payloads ─────────────────────────────────────────────────────────────
+
+class PlanCreatedPayload(BaseModel):
+    plan_id: str
+    goal: str
+    steps: list[dict]  # [{id, description}]
+
+
+class PlanStepStartedPayload(BaseModel):
+    plan_id: str
+    step_id: str
+    description: str
+
+
+class PlanStepCompletedPayload(BaseModel):
+    plan_id: str
+    step_id: str
+
+
+class PlanStepFailedPayload(BaseModel):
+    plan_id: str
+    step_id: str
+    reason: str
+
+
+class PlanFailedPayload(BaseModel):
+    plan_id: str
+    message: str
+
+
+class PlanCancelledPayload(BaseModel):
+    plan_id: str
+
+
+class SessionCancelledPayload(BaseModel):
+    pass
+
+
+class SessionAwaitingInputPayload(BaseModel):
+    question: str
+
+
 # ── Typed events ─────────────────────────────────────────────────────────────
 
 class TextDeltaEvent(EventData):
@@ -100,6 +142,48 @@ class ErrorEvent(EventData):
     data: ErrorPayload
 
 
+# ── Plan events ───────────────────────────────────────────────────────────────
+
+class PlanCreatedEvent(EventData):
+    event: Literal["plan.created"] = "plan.created"
+    data: PlanCreatedPayload
+
+
+class PlanStepStartedEvent(EventData):
+    event: Literal["plan.step.started"] = "plan.step.started"
+    data: PlanStepStartedPayload
+
+
+class PlanStepCompletedEvent(EventData):
+    event: Literal["plan.step.completed"] = "plan.step.completed"
+    data: PlanStepCompletedPayload
+
+
+class PlanStepFailedEvent(EventData):
+    event: Literal["plan.step.failed"] = "plan.step.failed"
+    data: PlanStepFailedPayload
+
+
+class PlanFailedEvent(EventData):
+    event: Literal["plan.failed"] = "plan.failed"
+    data: PlanFailedPayload
+
+
+class PlanCancelledEvent(EventData):
+    event: Literal["plan.cancelled"] = "plan.cancelled"
+    data: PlanCancelledPayload
+
+
+class SessionCancelledEvent(EventData):
+    event: Literal["session.cancelled"] = "session.cancelled"
+    data: SessionCancelledPayload
+
+
+class SessionAwaitingInputEvent(EventData):
+    event: Literal["session.awaiting_input"] = "session.awaiting_input"
+    data: SessionAwaitingInputPayload
+
+
 AnyEvent = Annotated[
     Union[
         TextDeltaEvent,
@@ -109,6 +193,14 @@ AnyEvent = Annotated[
         ApprovalResolvedEvent,
         SessionCompletedEvent,
         ErrorEvent,
+        PlanCreatedEvent,
+        PlanStepStartedEvent,
+        PlanStepCompletedEvent,
+        PlanStepFailedEvent,
+        PlanFailedEvent,
+        PlanCancelledEvent,
+        SessionCancelledEvent,
+        SessionAwaitingInputEvent,
     ],
     Field(discriminator="event"),
 ]
