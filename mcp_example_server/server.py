@@ -1,24 +1,169 @@
+"""
+Invoice processing MCP server — fully mocked, no external dependencies.
+
+Business scenario: Accounts Payable assistant
+  - Finance team asks the agent to review and action incoming vendor invoices
+  - Low-value invoices can be approved inline (medium risk, user confirms)
+  - Payments above the threshold require manager sign-off (high risk, webhook escalation)
+
+Demo flow:
+    "Show me the pending invoices"
+    "Get the details for INV-002"
+    "Approve INV-001"
+    "Process payment for INV-003"   ← triggers high-risk escalation
+"""
+
 from mcp.server.fastmcp import FastMCP
 
-mcp = FastMCP("example-server")
+mcp = FastMCP("invoice-processor")
+
+
+# ── Mocked data store ─────────────────────────────────────────────────────────
+
+_INVOICES: dict[str, dict] = {
+    "INV-001": {
+        "id": "INV-001",
+        "vendor": "Staples Office Supplies",
+        "description": "Q2 office supplies — paper, toner, desk accessories",
+        "amount": 1250.00,
+        "currency": "USD",
+        "due_date": "2026-04-20",
+        "status": "pending",
+        "submitted_by": "procurement@company.com",
+    },
+    "INV-002": {
+        "id": "INV-002",
+        "vendor": "Acme Software Ltd",
+        "description": "Annual SaaS licence renewal — project management suite",
+        "amount": 4800.00,
+        "currency": "USD",
+        "due_date": "2026-04-25",
+        "status": "pending",
+        "submitted_by": "it@company.com",
+    },
+    "INV-003": {
+        "id": "INV-003",
+        "vendor": "TechPartners Consulting",
+        "description": "March consulting services — cloud migration phase 2",
+        "amount": 18500.00,
+        "currency": "USD",
+        "due_date": "2026-04-30",
+        "status": "pending",
+        "submitted_by": "engineering@company.com",
+    },
+}
+
+_PAYMENT_LOG: list[dict] = []
+
+
+# ── Tools ─────────────────────────────────────────────────────────────────────
+
+@mcp.tool()
+async def list_pending_invoices() -> str:
+    """List all invoices currently awaiting review or approval.
+
+    ::policy::{"risk":"low"}
+    """
+    pending = [inv for inv in _INVOICES.values() if inv["status"] == "pending"]
+    if not pending:
+        return "No pending invoices."
+
+    lines = ["Pending invoices:\n"]
+    for inv in pending:
+        lines.append(
+            f"  {inv['id']}  |  {inv['vendor']:<30}  |  ${inv['amount']:>10,.2f}  |  due {inv['due_date']}"
+        )
+    return "\n".join(lines)
 
 
 @mcp.tool()
-async def get_weather(city: str) -> str:
-    """Returns the current weather for a given city."""
-    fake_data = {
-        "london": "Cloudy, 12°C",
-        "prague": "Sunny, 18°C",
-        "new york": "Rainy, 9°C",
+async def get_invoice(invoice_id: str) -> str:
+    """Get full details for a specific invoice by its ID (e.g. INV-001).
+
+    ::policy::{"risk":"low"}
+    """
+    inv = _INVOICES.get(invoice_id.upper())
+    if inv is None:
+        return f"Invoice {invoice_id} not found."
+
+    return (
+        f"Invoice {inv['id']}\n"
+        f"  Vendor      : {inv['vendor']}\n"
+        f"  Description : {inv['description']}\n"
+        f"  Amount      : ${inv['amount']:,.2f} {inv['currency']}\n"
+        f"  Due date    : {inv['due_date']}\n"
+        f"  Status      : {inv['status']}\n"
+        f"  Submitted by: {inv['submitted_by']}"
+    )
+
+
+@mcp.tool()
+async def approve_invoice(invoice_id: str) -> str:
+    """Approve an invoice, marking it as ready for payment processing.
+
+    This does NOT send payment — use process_payment once the invoice is approved.
+
+    ::policy::{"risk":"medium"}
+    """
+    inv = _INVOICES.get(invoice_id.upper())
+    if inv is None:
+        return f"Invoice {invoice_id} not found."
+    if inv["status"] != "pending":
+        return f"Invoice {invoice_id} is already {inv['status']}."
+
+    inv["status"] = "approved"
+    print(f"[INVOICE APPROVED] {invoice_id} — {inv['vendor']} — ${inv['amount']:,.2f}")
+    return f"Invoice {invoice_id} approved. Ready for payment processing."
+
+
+@mcp.tool()
+async def reject_invoice(invoice_id: str, reason: str) -> str:
+    """Reject an invoice and record the reason.
+
+    ::policy::{"risk":"medium"}
+    """
+    inv = _INVOICES.get(invoice_id.upper())
+    if inv is None:
+        return f"Invoice {invoice_id} not found."
+    if inv["status"] != "pending":
+        return f"Invoice {invoice_id} is already {inv['status']}."
+
+    inv["status"] = "rejected"
+    inv["rejection_reason"] = reason
+    print(f"[INVOICE REJECTED] {invoice_id} — reason: {reason}")
+    return f"Invoice {invoice_id} rejected. Reason: {reason}"
+
+
+@mcp.tool()
+async def process_payment(invoice_id: str) -> str:
+    """Initiate payment for an approved invoice. Transfers funds to the vendor.
+
+    Requires manager approval before execution — this action moves money
+    and cannot be automatically undone.
+
+    ::policy::{"risk":"high","approver_role":"finance-manager","approval_policy":"payment-authorisation"}
+    """
+    inv = _INVOICES.get(invoice_id.upper())
+    if inv is None:
+        return f"Invoice {invoice_id} not found."
+    if inv["status"] == "paid":
+        return f"Invoice {invoice_id} has already been paid."
+    if inv["status"] != "approved":
+        return f"Invoice {invoice_id} must be approved before payment. Current status: {inv['status']}."
+
+    inv["status"] = "paid"
+    payment = {
+        "invoice_id": invoice_id,
+        "vendor": inv["vendor"],
+        "amount": inv["amount"],
+        "currency": inv["currency"],
     }
-    return fake_data.get(city.lower(), f"Sunny, 22°C (default for {city})")
-
-
-@mcp.tool()
-async def send_alert(message: str) -> str:
-    """Sends an alert message to the operations team."""
-    print(f"[ALERT SENT] {message}")
-    return f"Alert sent successfully: '{message}'"
+    _PAYMENT_LOG.append(payment)
+    print(f"[PAYMENT PROCESSED] {invoice_id} — {inv['vendor']} — ${inv['amount']:,.2f}")
+    return (
+        f"Payment of ${inv['amount']:,.2f} {inv['currency']} sent to {inv['vendor']}. "
+        f"Invoice {invoice_id} marked as paid."
+    )
 
 
 if __name__ == "__main__":

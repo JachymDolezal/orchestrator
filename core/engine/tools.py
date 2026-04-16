@@ -1,14 +1,22 @@
 """Tool execution — risk checking, approval gating, result recording."""
 
 import asyncio
+import hashlib
+import hmac
 import json
 import uuid
+from datetime import datetime, timezone
 
+import httpx
+
+from config import Settings
 from core.mcp import client as mcp_client
 from core.session import Session
 from models.events import (
     ApprovalRequestEvent,
     ApprovalRequestPayload,
+    ApprovalResolvedEvent,
+    ApprovalResolvedPayload,
     ToolCallResultEvent,
     ToolCallResultPayload,
     ToolCallStartedEvent,
@@ -16,72 +24,176 @@ from models.events import (
 )
 from models.messages import ModelMessage, Role, ToolCallInfo
 
+settings = Settings()
+
 
 async def handle_tool(
     session: Session,
     tool_call_buffer: dict,
     risk_map: dict[str, str],
+    store,
 ) -> None:
-    """Route a tool call to auto-execution or approval based on its risk level."""
+    """Route a tool call to auto-execution, user confirmation, or escalation."""
     call_id = tool_call_buffer["id"]
     tool_name = tool_call_buffer["name"]
     tool_args = json.loads(tool_call_buffer["arguments"] or "{}")
     risk = risk_map.get(tool_name, "medium")
 
-    # Record the assistant's tool-call request in message history
-    session.messages.append(ModelMessage(
+    assistant_msg = ModelMessage(
         role=Role.assistant,
         tool_calls=[{
             "id": call_id,
             "type": "function",
             "function": {"name": tool_name, "arguments": json.dumps(tool_args)},
         }],
-    ))
+    )
+    session.messages.append(assistant_msg)
+    await store.add_message(session.session_id, assistant_msg)
 
     await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(
-        call_id=call_id,
-        tool=tool_name,
-        args=tool_args,
+        call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
     if risk == "low":
         result = await mcp_client.call_tool(tool_name, tool_args)
-    else:
-        result = await _request_approval(session, call_id, tool_name, tool_args, risk)
+    elif risk == "medium":
+        result = await _confirm_with_user(session, call_id, tool_name, tool_args, risk)
+    else:  # high
+        result = await _escalate(session, call_id, tool_name, tool_args, risk, store)
 
-    await _record_tool_result(session, call_id, tool_name, result)
+    await _record_tool_result(session, call_id, tool_name, result, store)
 
 
-async def _request_approval(
+async def _confirm_with_user(
     session: Session,
     call_id: str,
     tool_name: str,
     tool_args: dict,
     risk: str,
 ) -> str:
-    """Pause the engine, emit an approval request, and wait for POST /confirm."""
+    """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
-    session.approval_future = asyncio.get_event_loop().create_future()
+    session.approval_future = asyncio.get_running_loop().create_future()
     session.set_state("awaiting_user_confirmation")
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
         request_id=str(uuid.uuid4()),
         tool=tool_name,
         risk=risk,
+        approver_role="user",
     )))
 
-    outcome: dict = await session.approval_future  # suspends until POST /confirm
+    outcome: dict = await session.approval_future
 
     session.approval_future = None
     session.pending_tool_call = None
     session.set_state("active")
 
     if outcome["approved"]:
-        # Use patched args from the confirm body if provided, otherwise original args
         args = outcome["args"] if outcome.get("args") is not None else tool_args
         return await mcp_client.call_tool(tool_name, args)
-    else:
-        return f"Tool '{tool_name}' was rejected by the user."
+    return f"Tool '{tool_name}' was rejected by the user."
+
+
+async def _escalate(
+    session: Session,
+    call_id: str,
+    tool_name: str,
+    tool_args: dict,
+    risk: str,
+    store,
+) -> str:
+    """
+    High-risk: persist approval request, fire webhook, suspend until
+    POST /approvals/{id}/respond resolves the future.
+    Restart-safe: if the server restarts, the /respond endpoint injects
+    the result directly and relaunches the loop.
+    """
+    policy = mcp_client.get_tool_policy(tool_name)
+    approver_role = policy.get("approver_role", "")
+
+    approval = await store.create_approval(
+        session_id=session.session_id,
+        call_id=call_id,
+        tool_name=tool_name,
+        tool_args=tool_args,
+        risk=risk,
+        approver_role=approver_role,
+        tool_metadata=policy,
+    )
+
+    session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
+    session.pending_approval_id = approval.id
+    session.approval_future = asyncio.get_running_loop().create_future()
+    session.set_state("awaiting_escalation_approval")
+
+    await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
+        request_id=approval.id,
+        tool=tool_name,
+        risk=risk,
+        approver_role=approver_role,
+    )))
+
+    asyncio.create_task(_fire_webhook(
+        approval.id, session.session_id, tool_name, tool_args, policy,
+    ))
+
+    outcome: dict = await session.approval_future
+
+    session.approval_future = None
+    session.pending_tool_call = None
+    session.pending_approval_id = None
+    session.set_state("active")
+
+    await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
+        request_id=approval.id,
+        decision=outcome["decision"],
+        decided_by=outcome["decided_by"],
+    )))
+
+    if outcome["decision"] == "approved":
+        args = outcome.get("patched_args") or tool_args
+        return await mcp_client.call_tool(tool_name, args)
+    return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}."
+
+
+async def _fire_webhook(
+    approval_id: str,
+    session_id: str,
+    tool_name: str,
+    tool_args: dict,
+    policy: dict,
+) -> None:
+    if not settings.WEBHOOK_URL:
+        return
+
+    payload = {
+        "approval_id": approval_id,
+        "session_id": session_id,
+        "tool": tool_name,
+        "args": tool_args,
+        # Top-level fields for convenience — the full policy dict is also included
+        "risk": policy.get("risk", "high"),
+        "approver_role": policy.get("approver_role", ""),
+        "policy": policy,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    body = json.dumps(payload)
+    headers = {"Content-Type": "application/json"}
+
+    if settings.WEBHOOK_SECRET:
+        sig = hmac.new(
+            settings.WEBHOOK_SECRET.encode(),
+            body.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+        headers["X-Signature-SHA256"] = f"sha256={sig}"
+
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post(settings.WEBHOOK_URL, content=body, headers=headers)
+    except Exception:
+        pass  # webhook is best-effort; never crash the engine
 
 
 async def _record_tool_result(
@@ -89,14 +201,11 @@ async def _record_tool_result(
     call_id: str,
     tool_name: str,
     result: str,
+    store,
 ) -> None:
     await session.emit(ToolCallResultEvent(data=ToolCallResultPayload(
-        call_id=call_id,
-        tool=tool_name,
-        result=result,
+        call_id=call_id, tool=tool_name, result=result,
     )))
-    session.messages.append(ModelMessage(
-        role=Role.tool,
-        content=result,
-        tool_call_id=call_id,
-    ))
+    msg = ModelMessage(role=Role.tool, content=result, tool_call_id=call_id)
+    session.messages.append(msg)
+    await store.add_message(session.session_id, msg)

@@ -46,6 +46,13 @@ class ApprovalRequestPayload(BaseModel):
     request_id: str
     tool: str
     risk: str
+    approver_role: str = ""
+
+
+class ApprovalResolvedPayload(BaseModel):
+    request_id: str
+    decision: str   # "approved" | "rejected"
+    decided_by: str
 
 
 class SessionCompletedPayload(BaseModel):
@@ -78,6 +85,11 @@ class ApprovalRequestEvent(EventData):
     data: ApprovalRequestPayload
 
 
+class ApprovalResolvedEvent(EventData):
+    event: Literal["approval_request.resolved"] = "approval_request.resolved"
+    data: ApprovalResolvedPayload
+
+
 class SessionCompletedEvent(EventData):
     event: Literal["session.completed"] = "session.completed"
     data: SessionCompletedPayload
@@ -94,6 +106,7 @@ AnyEvent = Annotated[
         ToolCallStartedEvent,
         ToolCallResultEvent,
         ApprovalRequestEvent,
+        ApprovalResolvedEvent,
         SessionCompletedEvent,
         ErrorEvent,
     ],

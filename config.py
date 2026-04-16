@@ -10,4 +10,8 @@ class Settings(BaseSettings):
     MCP_SERVER_URL: str = "http://localhost:8001"
     HOST_URL: str = "0.0.0.0"
     PORT: int = 8000
+    DATABASE_URL: str = ""  # postgresql+asyncpg://user:pass@host/db — empty = in-memory store
+    WEBHOOK_URL: str = ""             # POST target when an escalation approval is created
+    WEBHOOK_SECRET: str = ""          # HMAC-SHA256 signing key for webhook payloads
+    APPROVAL_TIMEOUT_SECONDS: int = 3600  # auto-reject after this many seconds (0 = no timeout)
     CORS_ORIGINS: list[str] = ["*"]

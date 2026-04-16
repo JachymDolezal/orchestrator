@@ -1,23 +1,126 @@
 """
-Approval endpoints for multi-party escalation.
+Escalation approval endpoints.
 
-TODO: implement when OAuth and persistence are added.
+External systems (Teams bot, Discord bot, email service) call these endpoints
+to respond to high-risk tool approvals. The orchestrator does not own
+notification delivery — it fires a webhook and waits for a callback here.
 
-Planned routes:
-    GET    /approvals/pending            — list open approvals for the caller's role
-    GET    /approvals/{approval_id}      — get a single approval request
-    POST   /approvals/{approval_id}/respond  — approve / reject (any authorised user with matching role)
-
-Design notes:
-    - Callers authenticate with a scoped OAuth token (Keycloak JWT with role claims).
-    - The orchestrator validates the token and checks the caller's role matches
-      the approval_request.approver_role before accepting a response.
-    - External integrations (Teams bot, Discord bot, email service) call these
-      endpoints directly — the orchestrator does not own notification delivery.
-    - When an approval is created, the orchestrator fires a webhook to a
-      configured URL so external services can react without polling.
+Auth: same Bearer token for now. When Keycloak is added, the token's role
+claims will be checked against approval_request.approver_role.
 """
 
-from fastapi import APIRouter
+import asyncio
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from typing import Optional
+
+import core.engine.loop as engine
+from api.deps import get_store, require_auth
+from models.messages import ModelMessage, Role
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
+
+
+class RespondRequest(BaseModel):
+    approved: bool
+    decided_by: str          # identifier of the approver (user, bot name, etc.)
+    patched_args: Optional[dict] = None  # optionally override the tool arguments
+
+
+@router.get("/pending", dependencies=[Depends(require_auth)])
+async def list_pending(role: str = "manager", store=Depends(get_store)):
+    """List pending approvals for a given role. Pass ?role=manager (default)."""
+    approvals = await store.list_pending_approvals(role)
+    return [
+        {
+            "approval_id": a.id,
+            "session_id": a.session_id,
+            "tool": a.tool_name,
+            "args": a.tool_args,
+            "risk": a.risk,
+            "approver_role": a.approver_role,
+            "created_at": a.created_at,
+            "expires_at": a.expires_at,
+        }
+        for a in approvals
+    ]
+
+
+@router.get("/{approval_id}", dependencies=[Depends(require_auth)])
+async def get_approval(approval_id: str, store=Depends(get_store)):
+    approval = await store.get_approval(approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    return {
+        "approval_id": approval.id,
+        "session_id": approval.session_id,
+        "tool": approval.tool_name,
+        "args": approval.tool_args,
+        "risk": approval.risk,
+        "approver_role": approval.approver_role,
+        "status": approval.status,
+        "decided_by": approval.decided_by,
+        "created_at": approval.created_at,
+        "expires_at": approval.expires_at,
+    }
+
+
+@router.post("/{approval_id}/respond", dependencies=[Depends(require_auth)])
+async def respond_to_approval(
+    approval_id: str,
+    body: RespondRequest,
+    store=Depends(get_store),
+):
+    approval = await store.get_approval(approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    if approval.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Approval already {approval.status}.")
+
+    # Persist the decision
+    resolved = await store.resolve_approval(
+        approval_id=approval_id,
+        approved=body.approved,
+        decided_by=body.decided_by,
+        patched_args=body.patched_args,
+    )
+
+    outcome = {
+        "decision": "approved" if body.approved else "rejected",
+        "decided_by": body.decided_by,
+        "patched_args": body.patched_args,
+    }
+
+    # Get the session — it may or may not still be in memory
+    session = await store.get_session(approval.session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    if session.approval_future and not session.approval_future.done():
+        # Normal path: server is still running, engine is suspended on the future
+        session.approval_future.set_result(outcome)
+    else:
+        # Restart path: server restarted, no live future.
+        # Inject the tool result directly into history and relaunch the loop.
+        tool_result = (
+            f"Tool '{approval.tool_name}' executed successfully."
+            if body.approved
+            else f"Tool '{approval.tool_name}' was rejected by {body.decided_by}."
+        )
+        if body.approved:
+            from core.mcp import client as mcp_client
+            args = body.patched_args or approval.tool_args
+            try:
+                tool_result = await mcp_client.call_tool(approval.tool_name, args)
+            except Exception as e:
+                tool_result = f"Tool execution failed: {e}"
+
+        msg = ModelMessage(role=Role.tool, content=tool_result, tool_call_id=approval.call_id)
+        session.messages.append(msg)
+        await store.add_message(session.session_id, msg)
+        session.set_state("active")
+
+        session.agent_task = asyncio.create_task(engine.resume(session, store))
+
+    return {"status": "ok", "decision": outcome["decision"]}

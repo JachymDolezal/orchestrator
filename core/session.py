@@ -20,6 +20,8 @@ class Session:
         # Set while the engine is paused waiting for user confirmation
         self.pending_tool_call: Optional[ToolCallInfo] = None
         self.approval_future: Optional[asyncio.Future] = None
+        # Set for high-risk escalations so the /approvals route can resolve the future
+        self.pending_approval_id: Optional[str] = None
 
         # Background task reference
         self.agent_task: Optional[asyncio.Task] = None
