@@ -11,6 +11,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from typing import Protocol, runtime_checkable
 
 from sqlalchemy import text
 
@@ -21,6 +22,8 @@ from models.messages import ModelMessage, Role
 
 settings = Settings()
 
+_TERMINAL_STATES = frozenset({"completed", "error"})
+
 
 @dataclass
 class SessionSummary:
@@ -28,6 +31,37 @@ class SessionSummary:
     state: str
     created_at: datetime
     message_count: int = 0
+
+
+# ── Protocol ──────────────────────────────────────────────────────────────────
+
+@runtime_checkable
+class SessionStore(Protocol):
+    async def create_session(self, session_id: str | None = None) -> Session: ...
+    async def get_session(self, session_id: str) -> Session | None: ...
+    async def list_sessions(self) -> list[SessionSummary]: ...
+    async def delete_session(self, session_id: str) -> None: ...
+    async def add_message(self, session_id: str, message: ModelMessage) -> None: ...
+    async def set_state(self, session_id: str, state: str) -> None: ...
+    async def create_approval(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        tool_args: dict,
+        risk: str,
+        approver_role: str,
+        tool_metadata: dict | None = None,
+    ) -> ApprovalRecord: ...
+    async def get_approval(self, approval_id: str) -> ApprovalRecord | None: ...
+    async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]: ...
+    async def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str,
+        patched_args: dict | None = None,
+    ) -> ApprovalRecord | None: ...
 
 
 # ── In-memory store ───────────────────────────────────────────────────────────
@@ -237,6 +271,10 @@ class PostgresSessionStore:
                 text("UPDATE sessions SET state = :state, updated_at = now() WHERE id = :id"),
                 {"state": state, "id": session_id},
             )
+        # Evict completed/errored sessions — they're fully persisted; no need to
+        # hold runtime objects (asyncio queues, task refs) in memory any longer.
+        if state in _TERMINAL_STATES:
+            self._cache.pop(session_id, None)
 
     # ── Approval CRUD (postgres) ──────────────────────────────────────────────
 

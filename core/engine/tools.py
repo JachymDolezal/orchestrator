@@ -73,7 +73,7 @@ async def _confirm_with_user(
 ) -> str:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
-    session.approval_future = asyncio.get_event_loop().create_future()
+    session.approval_future = asyncio.get_running_loop().create_future()
     session.set_state("awaiting_user_confirmation")
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
@@ -124,7 +124,7 @@ async def _escalate(
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
-    session.approval_future = asyncio.get_event_loop().create_future()
+    session.approval_future = asyncio.get_running_loop().create_future()
     session.set_state("awaiting_escalation_approval")
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(

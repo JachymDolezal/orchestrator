@@ -6,6 +6,7 @@ from fastapi import Depends, Header, HTTPException, Request
 
 from config import Settings
 from core.session import Session
+from core.store import SessionStore
 
 settings = Settings()
 
@@ -15,7 +16,7 @@ async def require_auth(authorization: Optional[str] = Header(None)) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
-def get_store(request: Request):
+def get_store(request: Request) -> SessionStore:
     return request.app.state.store
 
 
