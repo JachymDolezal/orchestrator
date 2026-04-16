@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
@@ -29,6 +30,17 @@ async def lifespan(app: FastAPI):
     if hasattr(store, "close"):
         await store.close()
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# MVP: single in-memory session.
+# Replace with a session store (PostgreSQL-backed) when persistence is added.
+app.state.session = Session("default")
 
 app = FastAPI(title="Orchestrator", lifespan=lifespan)
 app.include_router(chat_router)
