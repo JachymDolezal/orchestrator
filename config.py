@@ -14,4 +14,5 @@ class Settings(BaseSettings):
     WEBHOOK_URL: str = ""             # POST target when an escalation approval is created
     WEBHOOK_SECRET: str = ""          # HMAC-SHA256 signing key for webhook payloads
     APPROVAL_TIMEOUT_SECONDS: int = 3600  # auto-reject after this many seconds (0 = no timeout)
+    FAILURE_BUDGET: int = 3              # consecutive tool failures before the plan is aborted
     CORS_ORIGINS: list[str] = ["*"]

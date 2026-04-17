@@ -1,8 +1,12 @@
 import asyncio
 from typing import Optional
 
-from models.messages import ModelMessage, ToolCallInfo, UIMessage
+from config import Settings
 from models.events import EventData
+from models.messages import ModelMessage, ToolCallInfo, UIMessage
+from models.plan import Plan
+
+_settings = Settings()
 
 
 class Session:
@@ -14,7 +18,9 @@ class Session:
         self.messages: list[ModelMessage] = []
         self.ui_messages: list[UIMessage] = []
 
-        # State machine: active | awaiting_user_confirmation | completed | error
+        # State machine:
+        #   active | awaiting_user_confirmation | awaiting_escalation_approval
+        #   awaiting_input | completed | failed | cancelled | error
         self.state: str = "active"
 
         # Set while the engine is paused waiting for user confirmation
@@ -25,6 +31,11 @@ class Session:
 
         # Background task reference
         self.agent_task: Optional[asyncio.Task] = None
+
+        # Plan tracking
+        self.plan: Optional[Plan] = None
+        self.cancel_requested: bool = False
+        self.failure_budget: int = _settings.FAILURE_BUDGET
 
         # SSE pub/sub — each connected client gets its own queue
         self._client_queues: list[asyncio.Queue] = []
@@ -83,5 +94,8 @@ class Session:
         self.pending_tool_call = None
         self.approval_future = None
         self.agent_task = None
+        self.plan = None
+        self.cancel_requested = False
+        self.failure_budget = _settings.FAILURE_BUDGET
         self._event_log = []
         self._event_counter = 0

@@ -32,8 +32,12 @@ async def handle_tool(
     tool_call_buffer: dict,
     risk_map: dict[str, str],
     store,
-) -> None:
-    """Route a tool call to auto-execution, user confirmation, or escalation."""
+) -> bool:
+    """
+    Route a tool call to auto-execution, user confirmation, or escalation.
+    Returns True if the tool execution failed (for failure-budget tracking).
+    Approval rejections are not considered failures.
+    """
     call_id = tool_call_buffer["id"]
     tool_name = tool_call_buffer["name"]
     tool_args = json.loads(tool_call_buffer["arguments"] or "{}")
@@ -55,13 +59,19 @@ async def handle_tool(
     )))
 
     if risk == "low":
-        result = await mcp_client.call_tool(tool_name, tool_args)
+        try:
+            result = await mcp_client.call_tool(tool_name, tool_args)
+            is_error = False
+        except Exception as e:
+            result = f"Tool '{tool_name}' failed: {e}"
+            is_error = True
     elif risk == "medium":
-        result = await _confirm_with_user(session, call_id, tool_name, tool_args, risk)
+        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk)
     else:  # high
-        result = await _escalate(session, call_id, tool_name, tool_args, risk, store)
+        result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store)
 
     await _record_tool_result(session, call_id, tool_name, result, store)
+    return is_error
 
 
 async def _confirm_with_user(
@@ -70,7 +80,7 @@ async def _confirm_with_user(
     tool_name: str,
     tool_args: dict,
     risk: str,
-) -> str:
+) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.approval_future = asyncio.get_running_loop().create_future()
@@ -91,8 +101,11 @@ async def _confirm_with_user(
 
     if outcome["approved"]:
         args = outcome["args"] if outcome.get("args") is not None else tool_args
-        return await mcp_client.call_tool(tool_name, args)
-    return f"Tool '{tool_name}' was rejected by the user."
+        try:
+            return await mcp_client.call_tool(tool_name, args), False
+        except Exception as e:
+            return f"Tool '{tool_name}' failed: {e}", True
+    return f"Tool '{tool_name}' was rejected by the user.", False
 
 
 async def _escalate(
@@ -153,8 +166,11 @@ async def _escalate(
 
     if outcome["decision"] == "approved":
         args = outcome.get("patched_args") or tool_args
-        return await mcp_client.call_tool(tool_name, args)
-    return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}."
+        try:
+            return await mcp_client.call_tool(tool_name, args), False
+        except Exception as e:
+            return f"Tool '{tool_name}' failed: {e}", True
+    return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False
 
 
 async def _fire_webhook(
