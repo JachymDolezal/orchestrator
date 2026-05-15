@@ -1,21 +1,34 @@
 # Orchestrator
 
-An agentic backend that lets users chat with an LLM that can call tools, with a human-in-the-loop approval gate for medium/high-risk actions. Sessions are persisted in PostgreSQL and multiple users can run concurrently.
+An agentic backend that lets users chat with an LLM that can call tools, with a human-in-the-loop approval gate for medium- and high-risk actions. Sessions are persisted in PostgreSQL; multiple users can run concurrently.
 
 ## Architecture
 
 ```
-Client (CLI / React)
+Client (CLI / frontend)
     │  REST + SSE
     ▼
 Orchestrator (FastAPI)
-    ├── core/engine    — agentic loop, LLM streaming, tool execution
-    ├── core/store     — session store (in-memory or PostgreSQL)
-    └── core/mcp       — MCP client (tool discovery + execution)
-         │
+    ├── core/engine      — agentic loop, LLM streaming, tool execution
+    ├── core/store       — session store (in-memory or PostgreSQL)
+    └── core/mcp         — MCP client (tool discovery + execution)
+         │  Streamable HTTP
          ▼
-MCP Server (tools: get_weather, send_alert, ...)
+MCP Server (tools with ::policy:: risk annotations)
+
+External approver (webhook callback)
+    └── POST /approvals/{id}/respond   ← Teams bot, email service, etc.
 ```
+
+### Two-tier approval flow
+
+| Risk | Who approves | How |
+|------|-------------|-----|
+| `low` | Nobody | Executed immediately |
+| `medium` | End user | Agent pauses; user confirms via `POST /chat/{id}/confirm` |
+| `high` | External approver | Agent pauses; webhook fires; approver calls `POST /approvals/{id}/respond` |
+
+High-risk approvals are persisted to the database, so if the server restarts while waiting, the loop resumes correctly once the approver responds.
 
 ## Quick Start
 
@@ -30,14 +43,14 @@ LITELLM_MODEL=openai/gpt-4o
 LITELLM_API_KEY=sk-...
 API_KEY=dev-secret
 DATABASE_URL=postgresql+asyncpg://orchestrator:orchestrator@localhost:5432/orchestrator
+
+# Optional — high-risk escalation webhook
+WEBHOOK_URL=http://localhost:9000/webhook
+WEBHOOK_SECRET=my-hmac-secret
+APPROVAL_TIMEOUT_SECONDS=3600
 ```
 
-### CORS
-
-By default all origins are allowed (`*`). To restrict to specific origins set `CORS_ORIGINS` in `.env`:
-```
-CORS_ORIGINS=["http://localhost:3000","https://app.example.com"]
-```
+If `DATABASE_URL` is not set the app falls back to an in-memory store (no persistence between restarts).
 
 **3. Install dependencies**
 ```bash
@@ -49,6 +62,8 @@ uv sync
 uv run python mcp_example_server/server.py
 ```
 
+The example server implements an Accounts Payable scenario (invoice listing, approval, payment) with `low` / `medium` / `high` risk tools.
+
 **5. Start the orchestrator** (terminal 2)
 ```bash
 uv run python main.py
@@ -59,7 +74,17 @@ uv run python main.py
 uv run python scripts/chat.py --session my-session
 ```
 
-If `DATABASE_URL` is not set, the app falls back to an in-memory store (no persistence, data lost on restart).
+**7. (Optional) Start the webhook approver** (terminal 4) — handles high-risk escalations:
+```bash
+uv run python scripts/webhook_approver.py
+```
+
+### CORS
+
+By default all origins are allowed (`*`). To restrict origins set `CORS_ORIGINS` in `.env`:
+```
+CORS_ORIGINS=["http://localhost:3000","https://app.example.com"]
+```
 
 ## API
 
@@ -67,7 +92,7 @@ If `DATABASE_URL` is not set, the app falls back to an in-memory store (no persi
 ```
 POST /chat/{session_id}/message    — send a message (auto-creates session)
 GET  /chat/{session_id}/stream     — SSE stream of events
-POST /chat/{session_id}/confirm    — approve/reject a pending tool call
+POST /chat/{session_id}/confirm    — approve/reject a pending medium-risk tool call
 ```
 
 ### Sessions
@@ -78,22 +103,95 @@ GET    /sessions/{session_id}      — session details + message history
 DELETE /sessions/{session_id}      — delete a session
 ```
 
+### Approvals (high-risk escalation)
+```
+GET  /approvals/pending?role=<role>     — list pending approvals for a role
+GET  /approvals/{approval_id}           — get approval details
+POST /approvals/{approval_id}/respond   — approve or reject (called by external system)
+```
+
+`POST /approvals/{id}/respond` body:
+```json
+{
+  "approved": true,
+  "decided_by": "alice@company.com",
+  "patched_args": null
+}
+```
+`patched_args` is optional — pass it to override the tool arguments before execution.
+
 All endpoints require `Authorization: Bearer <API_KEY>`.
 
 ## SSE Events
 
-The stream emits typed events the frontend can render:
+The stream at `GET /chat/{id}/stream` emits typed events:
 
-| Event | When |
-|---|---|
-| `text_delta` | LLM text chunk |
-| `tool_call.started` | Tool execution began |
-| `tool_call.result` | Tool execution finished |
-| `approval_request.created` | Agent paused, waiting for user approval |
-| `session.completed` | Turn finished |
-| `error` | Something went wrong |
+| Event | Payload fields | When |
+|-------|---------------|------|
+| `text_delta` | `text` | LLM text chunk |
+| `tool_call.started` | `call_id`, `tool`, `args` | Tool execution began |
+| `tool_call.result` | `call_id`, `tool`, `result` | Tool execution finished |
+| `approval_request.created` | `request_id`, `tool`, `risk`, `approver_role` | Agent paused, waiting for approval |
+| `approval_request.resolved` | `request_id`, `decision`, `decided_by` | Approval decision received |
+| `session.completed` | `message` | Turn finished |
+| `error` | `message` | Unrecoverable error |
 
-On reconnect, send `Last-Event-ID` and missed events will be replayed.
+On reconnect, send the `Last-Event-ID` header and all missed events are replayed.
+
+## Tool Risk Annotations (`::policy::`)
+
+Risk and approver metadata are declared inline in each MCP tool's docstring:
+
+```python
+@mcp.tool()
+async def approve_invoice(invoice_id: str) -> str:
+    """Approve an invoice.
+
+    ::policy::{"risk":"medium"}
+    """
+
+@mcp.tool()
+async def process_payment(invoice_id: str) -> str:
+    """Initiate payment. Requires manager sign-off.
+
+    ::policy::{"risk":"high","approver_role":"finance-manager","approval_policy":"payment-authorisation"}
+    """
+```
+
+Supported policy fields:
+
+| Field | Values | Default |
+|-------|--------|---------|
+| `risk` | `low` \| `medium` \| `high` | `medium` |
+| `approver_role` | any string | `""` |
+| `approval_policy` | any string (informational) | `""` |
+
+## Configuration Reference
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `LITELLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
+| `LITELLM_API_KEY` | *(required)* | Provider or LiteLLM proxy API key |
+| `LITELLM_BASE_URL` | `""` | LiteLLM proxy URL; empty = use provider directly |
+| `API_KEY` | *(required)* | Bearer token for this orchestrator's API |
+| `MCP_SERVER_URL` | `http://localhost:8001` | MCP server base URL |
+| `DATABASE_URL` | `""` | PostgreSQL URL; empty = in-memory store |
+| `WEBHOOK_URL` | `""` | POST target when a high-risk approval is created |
+| `WEBHOOK_SECRET` | `""` | HMAC-SHA256 signing key; empty = no signature header |
+| `APPROVAL_TIMEOUT_SECONDS` | `3600` | Auto-reject approvals after this many seconds; `0` = no timeout |
+| `CORS_ORIGINS` | `["*"]` | List of allowed CORS origins |
+| `HOST_URL` | `0.0.0.0` | Bind address |
+| `PORT` | `8000` | Listen port |
+
+## Webhook Signature
+
+When `WEBHOOK_SECRET` is set, every outbound webhook `POST` includes an `X-Signature-SHA256` header:
+
+```
+X-Signature-SHA256: sha256=<hmac-sha256-hex>
+```
+
+The signature is computed over the raw JSON request body. Verify it in your receiver to ensure the payload came from this orchestrator.
 
 ## Project Structure
 
@@ -103,26 +201,30 @@ orchestrator/
 ├── config.py                — settings (pydantic-settings, reads .env)
 ├── models/
 │   ├── messages.py          — ModelMessage, UIMessage, Role
-│   └── events.py            — SSE event types
+│   ├── events.py            — SSE event types
+│   └── approvals.py         — ApprovalRecord dataclass
 ├── core/
 │   ├── session.py           — Session runtime (pub/sub, state, event log)
-│   ├── store.py             — InMemorySessionStore + PostgresSessionStore
+│   ├── store.py             — SessionStore protocol + InMemorySessionStore + PostgresSessionStore
 │   ├── engine/
-│   │   ├── loop.py          — main agentic loop
-│   │   ├── llm.py           — LLM streaming (litellm)
-│   │   └── tools.py         — tool execution + approval gating
+│   │   ├── loop.py          — main agentic loop (run / resume after restart)
+│   │   ├── llm.py           — LLM streaming via LiteLLM
+│   │   └── tools.py         — tool execution, approval gating, webhook dispatch
 │   └── mcp/
-│       └── client.py        — MCP Streamable HTTP client
+│       └── client.py        — MCP Streamable HTTP client + policy parser
 ├── api/
-│   ├── deps.py              — auth + session dependencies
+│   ├── deps.py              — auth + session store dependencies
 │   └── routes/
-│       ├── chat.py          — chat endpoints
+│       ├── chat.py          — chat endpoints (message, stream, confirm)
 │       ├── sessions.py      — session CRUD
-│       └── approvals.py     — multi-party approval (stub)
+│       └── approvals.py     — high-risk escalation endpoints
+├── db/
+│   └── database.py          — SQLAlchemy async engine + schema init
 ├── mcp_example_server/
-│   └── server.py            — example MCP server with two tools
+│   └── server.py            — Accounts Payable demo MCP server
 ├── scripts/
 │   ├── chat.py              — interactive CLI client
+│   ├── webhook_approver.py  — demo webhook receiver for high-risk approvals
 │   ├── test_basic_chat.py   — integration test (low-risk tool)
 │   └── test_tool_confirm.py — integration test (approval flow)
 └── docker-compose.yml       — PostgreSQL 16
@@ -130,7 +232,6 @@ orchestrator/
 
 ## Roadmap
 
-- [ ] OAuth / Keycloak JWT auth
-- [ ] Multi-party escalation (`/approvals/*` + webhook dispatch)
-- [ ] Session & agent management UI endpoints
-- [ ] Claude Code-style planning loop (`plan.created`, `plan.step.*` SSE events)
+- [ ] OAuth / Keycloak JWT auth with role-based approval routing
+- [ ] Planning loop with structured plan objects and `plan.*` SSE events
+- [ ] Session & agent management UI
