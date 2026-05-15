@@ -76,3 +76,15 @@ async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_sess
 
     session.approval_future.set_result({"approved": body.approved, "args": body.args})
     return {"status": "ok"}
+
+
+@router.post("/{session_id}/cancel", dependencies=[Depends(require_auth)])
+async def cancel_session(session: Session = Depends(get_session)):
+    """
+    Request a light cancellation. The loop finishes the current tool call,
+    then stops cleanly. The session history is preserved for follow-up messages.
+    """
+    if not session.is_busy():
+        raise HTTPException(status_code=400, detail="Session is not running.")
+    session.cancel_requested = True
+    return {"status": "ok"}

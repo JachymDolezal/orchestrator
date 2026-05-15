@@ -6,11 +6,18 @@ Business scenario: Accounts Payable assistant
   - Low-value invoices can be approved inline (medium risk, user confirms)
   - Payments above the threshold require manager sign-off (high risk, webhook escalation)
 
-Demo flow:
+Single-step demo:
     "Show me the pending invoices"
     "Get the details for INV-002"
     "Approve INV-001"
     "Process payment for INV-003"   ← triggers high-risk escalation
+
+Multi-step demo (exercises create_plan + start_step):
+    "Review all pending invoices, approve the ones under $5000, and for
+     any already-approved invoices initiate payment."
+    → agent calls create_plan, then works through each step, triggering
+      medium-risk confirmation for approve_invoice and high-risk webhook
+      escalation for process_payment
 """
 
 from mcp.server.fastmcp import FastMCP

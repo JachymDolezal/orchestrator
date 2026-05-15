@@ -22,7 +22,7 @@ from models.messages import ModelMessage, Role
 
 settings = Settings()
 
-_TERMINAL_STATES = frozenset({"completed", "error"})
+_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled", "error"})
 
 
 @dataclass

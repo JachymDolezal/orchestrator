@@ -13,13 +13,17 @@ settings = Settings()
 async def stream_llm(
     session: Session,
     tools: list[dict],
-) -> tuple[str, dict | None, str | None]:
+) -> tuple[str, list[dict], str | None]:
     """
     Stream one LLM turn.
 
     Emits TextDeltaEvents to the session as chunks arrive.
-    Returns (text_buffer, tool_call_buffer, finish_reason).
-    tool_call_buffer has shape {"id": str, "name": str, "arguments": str}.
+    Returns (text_buffer, tool_call_list, finish_reason).
+
+    tool_call_list is ordered by call index; each entry has shape
+    {"id": str, "name": str, "arguments": str}.
+    Handles parallel tool calls correctly — each call is accumulated
+    in its own buffer keyed by the streaming index.
     """
     messages = [m.to_llm_dict() for m in session.messages]
 
@@ -36,7 +40,7 @@ async def stream_llm(
     response = await litellm.acompletion(**kwargs)
 
     text_buffer = ""
-    tool_call_buffer: dict | None = None
+    tool_call_map: dict[int, dict] = {}  # streaming index → buffer
     finish_reason: str | None = None
 
     async for chunk in response:
@@ -51,15 +55,18 @@ async def stream_llm(
             await session.emit(TextDeltaEvent(data=TextDeltaPayload(text=delta.content)))
 
         if delta.tool_calls:
-            tc = delta.tool_calls[0]
-            if tool_call_buffer is None:
-                tool_call_buffer = {"id": "", "name": "", "arguments": ""}
-            if tc.id:
-                tool_call_buffer["id"] = tc.id
-            if tc.function:
-                if tc.function.name:
-                    tool_call_buffer["name"] += tc.function.name
-                if tc.function.arguments:
-                    tool_call_buffer["arguments"] += tc.function.arguments
+            for tc in delta.tool_calls:
+                idx = tc.index if tc.index is not None else 0
+                if idx not in tool_call_map:
+                    tool_call_map[idx] = {"id": "", "name": "", "arguments": ""}
+                buf = tool_call_map[idx]
+                if tc.id:
+                    buf["id"] = tc.id
+                if tc.function:
+                    if tc.function.name:
+                        buf["name"] += tc.function.name
+                    if tc.function.arguments:
+                        buf["arguments"] += tc.function.arguments
 
-    return text_buffer, tool_call_buffer, finish_reason
+    tool_call_list = [tool_call_map[i] for i in sorted(tool_call_map)]
+    return text_buffer, tool_call_list, finish_reason
