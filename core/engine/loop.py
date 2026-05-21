@@ -47,7 +47,7 @@ async def resume(session: Session, store) -> None:
 async def _loop(session: Session, store) -> None:
     """Core LLM loop shared by run() and resume()."""
     try:
-        tools, risk_map = await mcp_client.list_tools()
+        tools, risk_map = await mcp_client.list_tools(session.mcp_servers)
         all_tools = meta_tools.META_TOOL_SCHEMAS + tools
 
         for _ in range(MAX_ITERATIONS):
@@ -66,7 +66,7 @@ async def _loop(session: Session, store) -> None:
                             await store.set_state(session.session_id, "awaiting_input")
                             return
                     else:
-                        is_error = await handle_tool(session, tool_call_buffer, risk_map, store)
+                        is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
 
                         if is_error:
                             if session.plan:

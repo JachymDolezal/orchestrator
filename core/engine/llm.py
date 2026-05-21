@@ -25,10 +25,13 @@ async def stream_llm(
     Handles parallel tool calls correctly — each call is accumulated
     in its own buffer keyed by the streaming index.
     """
-    messages = [m.to_llm_dict() for m in session.messages]
+    messages = []
+    if session.system_prompt:
+        messages.append({"role": "system", "content": session.system_prompt})
+    messages += [m.to_llm_dict() for m in session.messages]
 
     kwargs: dict = dict(
-        model=settings.LITELLM_MODEL,
+        model=session.model or settings.LITELLM_MODEL,
         api_key=settings.LITELLM_API_KEY,
         messages=messages,
         tools=tools or None,

@@ -10,12 +10,33 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 class CreateSessionRequest(BaseModel):
     session_id: Optional[str] = None
+    agent_id: Optional[str] = None
+    metadata: dict = {}
 
 
 @router.post("", status_code=201, dependencies=[Depends(require_auth)])
 async def create_session(body: CreateSessionRequest = CreateSessionRequest(), store=Depends(get_store)):
-    session = await store.create_session(body.session_id)
-    return {"session_id": session.session_id, "state": session.state}
+    system_prompt = ""
+    mcp_servers: list[str] = []
+    model = None
+
+    if body.agent_id:
+        agent = await store.get_agent(body.agent_id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+        system_prompt = agent.system_prompt
+        mcp_servers = agent.mcp_servers
+        model = agent.model
+
+    session = await store.create_session(
+        session_id=body.session_id,
+        agent_id=body.agent_id,
+        system_prompt=system_prompt,
+        mcp_servers=mcp_servers,
+        model=model,
+        metadata=body.metadata,
+    )
+    return {"session_id": session.session_id, "state": session.state, "agent_id": body.agent_id}
 
 
 @router.get("", dependencies=[Depends(require_auth)])

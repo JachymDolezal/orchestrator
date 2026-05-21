@@ -1,4 +1,4 @@
-"""MCP client — uses the MCP SDK's Streamable HTTP transport."""
+"""MCP client — multi-server support with per-URL caching."""
 
 import json
 
@@ -11,10 +11,11 @@ settings = Settings()
 
 _POLICY_MARKER = "::policy::"
 
-# Cached tool manifest and policy map, populated on first list_tools() call.
-# policy map: tool_name → raw policy dict from the tool's ::policy:: annotation
-_tools_cache: list[dict] | None = None
-_policy_map_cache: dict[str, dict] | None = None
+# Per-URL caches. Keys are MCP server base URLs.
+_tools_cache: dict[str, list[dict]] = {}        # mcp_url → litellm tool list
+_policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
+# Routing map: which server handles which tool (populated by list_tools)
+_tool_origin: dict[str, str] = {}               # tool_name → mcp_url
 
 
 def _parse_tool_description(raw: str) -> tuple[str, dict]:
@@ -35,7 +36,7 @@ def _parse_tool_description(raw: str) -> tuple[str, dict]:
 
     parts = raw.split(_POLICY_MARKER, 1)
     description = parts[0].strip()
-    policy_raw = parts[1].strip().splitlines()[0].strip()  # first line after marker
+    policy_raw = parts[1].strip().splitlines()[0].strip()
 
     try:
         policy = json.loads(policy_raw)
@@ -45,19 +46,9 @@ def _parse_tool_description(raw: str) -> tuple[str, dict]:
     return description, policy
 
 
-async def list_tools() -> tuple[list[dict], dict[str, str]]:
-    """
-    Fetch the tool manifest from the MCP server.
-    Returns (litellm-compatible tool schemas, risk_map).
-    Policy metadata is cached separately and accessible via get_tool_policy().
-    Results are cached for the lifetime of the process.
-    """
-    global _tools_cache, _policy_map_cache
-
-    if _tools_cache is not None and _policy_map_cache is not None:
-        return _tools_cache, {name: p["risk"] for name, p in _policy_map_cache.items()}
-
-    async with streamablehttp_client(f"{settings.MCP_SERVER_URL}/mcp") as (read, write, _):
+async def _fetch_tools_from_url(mcp_url: str) -> tuple[list[dict], dict[str, dict]]:
+    """Fetch and parse tools from a single MCP server URL. Returns (tools, policy_map)."""
+    async with streamablehttp_client(f"{mcp_url}/mcp") as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.list_tools()
@@ -77,30 +68,58 @@ async def list_tools() -> tuple[list[dict], dict[str, str]]:
             },
         })
 
-    _tools_cache = litellm_tools
-    _policy_map_cache = policy_map
+    return litellm_tools, policy_map
 
-    risk_map = {name: p["risk"] for name, p in policy_map.items()}
-    return _tools_cache, risk_map
+
+async def list_tools(mcp_urls: list[str] | None = None) -> tuple[list[dict], dict[str, str]]:
+    """
+    Fetch the tool manifest from one or more MCP servers.
+
+    mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
+    Results are cached per URL. Returns merged (litellm-compatible tools, risk_map).
+    """
+    urls = mcp_urls or [settings.MCP_SERVER_URL]
+
+    merged_tools: list[dict] = []
+    merged_risk: dict[str, str] = {}
+
+    for url in urls:
+        if url not in _tools_cache:
+            tools, policy_map = await _fetch_tools_from_url(url)
+            _tools_cache[url] = tools
+            _policy_cache[url] = policy_map
+
+        for tool in _tools_cache[url]:
+            tool_name = tool["function"]["name"]
+            _tool_origin[tool_name] = url
+
+        merged_tools.extend(_tools_cache[url])
+        for name, policy in _policy_cache[url].items():
+            merged_risk[name] = policy["risk"]
+
+    return merged_tools, merged_risk
 
 
 def get_tool_policy(tool_name: str) -> dict:
     """
-    Return the full policy dict for a tool, e.g.:
-        {"risk": "high", "approver_role": "manager", "approval_policy": "ops-alerts"}
-
-    Falls back to {"risk": "medium"} if the cache is cold or the tool is unknown.
-    The cache is always warm by the time a tool call is being handled (list_tools
-    is called at the top of every loop iteration).
+    Return the full policy dict for a tool.
+    Falls back to {"risk": "medium"} if tool is unknown or cache is cold.
     """
-    if _policy_map_cache is None:
+    origin = _tool_origin.get(tool_name)
+    if origin is None:
         return {"risk": "medium"}
-    return _policy_map_cache.get(tool_name, {"risk": "medium"})
+    return _policy_cache.get(origin, {}).get(tool_name, {"risk": "medium"})
 
 
-async def call_tool(name: str, args: dict) -> str:
-    """Execute a tool on the MCP server and return its string result."""
-    async with streamablehttp_client(f"{settings.MCP_SERVER_URL}/mcp") as (read, write, _):
+async def call_tool(name: str, args: dict, mcp_urls: list[str] | None = None) -> str:
+    """Execute a tool on the correct MCP server and return its string result."""
+    origin = _tool_origin.get(name)
+    if origin is None:
+        # Fallback: try the first URL in the list (or global default)
+        urls = mcp_urls or [settings.MCP_SERVER_URL]
+        origin = urls[0]
+
+    async with streamablehttp_client(f"{origin}/mcp") as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool(name, args)
@@ -109,7 +128,21 @@ async def call_tool(name: str, args: dict) -> str:
     return " ".join(text_parts) if text_parts else str(result.content)
 
 
-def invalidate_cache() -> None:
-    global _tools_cache, _policy_map_cache
-    _tools_cache = None
-    _policy_map_cache = None
+def invalidate_cache(mcp_urls: list[str] | None = None) -> None:
+    """
+    Clear tool caches.
+    mcp_urls=None clears everything; otherwise clears only the specified URLs.
+    """
+    if mcp_urls is None:
+        _tools_cache.clear()
+        _policy_cache.clear()
+        _tool_origin.clear()
+    else:
+        for url in mcp_urls:
+            if url in _tools_cache:
+                # Remove routing entries that pointed to this URL
+                stale = [name for name, origin in _tool_origin.items() if origin == url]
+                for name in stale:
+                    _tool_origin.pop(name, None)
+                _tools_cache.pop(url, None)
+                _policy_cache.pop(url, None)

@@ -17,11 +17,28 @@ def get_engine(database_url: str) -> AsyncEngine:
 
 _CREATE_STATEMENTS = [
     """
+    CREATE TABLE IF NOT EXISTS agents (
+        id            TEXT        PRIMARY KEY,
+        name          TEXT        NOT NULL,
+        system_prompt TEXT        NOT NULL DEFAULT '',
+        mcp_servers   JSONB       NOT NULL DEFAULT '[]',
+        model         TEXT,
+        metadata      JSONB       NOT NULL DEFAULT '{}',
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS sessions (
-        id          TEXT        PRIMARY KEY,
-        state       TEXT        NOT NULL DEFAULT 'active',
-        created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+        id            TEXT        PRIMARY KEY,
+        state         TEXT        NOT NULL DEFAULT 'active',
+        agent_id      TEXT        REFERENCES agents(id) ON DELETE SET NULL,
+        system_prompt TEXT        NOT NULL DEFAULT '',
+        mcp_servers   JSONB       NOT NULL DEFAULT '[]',
+        model         TEXT,
+        metadata      JSONB       NOT NULL DEFAULT '{}',
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
     )
     """,
     """
@@ -63,6 +80,12 @@ _CREATE_STATEMENTS = [
     CREATE INDEX IF NOT EXISTS idx_approvals_role_status
         ON approval_requests (approver_role, status)
     """,
+    # Column migrations — safe to re-run (IF NOT EXISTS)
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_servers JSONB NOT NULL DEFAULT '[]'",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model TEXT",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'",
 ]
 
 

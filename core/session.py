@@ -14,6 +14,12 @@ class Session:
     def __init__(self, session_id: str):
         self.session_id = session_id
 
+        # Agent configuration (snapshotted at session creation)
+        self.system_prompt: str = ""
+        self.mcp_servers: list[str] = []
+        self.model: str | None = None
+        self.metadata: dict = {}
+
         # Message history
         self.messages: list[ModelMessage] = []
         self.ui_messages: list[UIMessage] = []

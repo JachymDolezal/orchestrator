@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from config import Settings
 from core.session import Session
+from models.agents import AgentRecord
 from models.approvals import ApprovalRecord
 from models.messages import ModelMessage, Role
 
@@ -37,7 +38,28 @@ class SessionSummary:
 
 @runtime_checkable
 class SessionStore(Protocol):
-    async def create_session(self, session_id: str | None = None) -> Session: ...
+    async def create_agent(
+        self,
+        name: str,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> AgentRecord: ...
+    async def get_agent(self, agent_id: str) -> AgentRecord | None: ...
+    async def list_agents(self) -> list[AgentRecord]: ...
+    async def update_agent(self, agent_id: str, **fields) -> AgentRecord | None: ...
+    async def delete_agent(self, agent_id: str) -> None: ...
+
+    async def create_session(
+        self,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Session: ...
     async def get_session(self, session_id: str) -> Session | None: ...
     async def list_sessions(self) -> list[SessionSummary]: ...
     async def delete_session(self, session_id: str) -> None: ...
@@ -72,10 +94,70 @@ class InMemorySessionStore:
         self._sessions: dict[str, Session] = {}
         self._created_at: dict[str, datetime] = {}
         self._approvals: dict[str, ApprovalRecord] = {}
+        self._agents: dict[str, AgentRecord] = {}
 
-    async def create_session(self, session_id: str | None = None) -> Session:
+    # ── Agent CRUD (in-memory) ────────────────────────────────────────────────
+
+    async def create_agent(
+        self,
+        name: str,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> AgentRecord:
+        agent_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+        record = AgentRecord(
+            id=agent_id,
+            name=name,
+            system_prompt=system_prompt,
+            mcp_servers=mcp_servers or [],
+            model=model,
+            metadata=metadata or {},
+            created_at=now,
+            updated_at=now,
+        )
+        self._agents[agent_id] = record
+        return record
+
+    async def get_agent(self, agent_id: str) -> AgentRecord | None:
+        return self._agents.get(agent_id)
+
+    async def list_agents(self) -> list[AgentRecord]:
+        return list(self._agents.values())
+
+    async def update_agent(self, agent_id: str, **fields) -> AgentRecord | None:
+        record = self._agents.get(agent_id)
+        if record is None:
+            return None
+        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata"}
+        for key, value in fields.items():
+            if key in allowed:
+                setattr(record, key, value)
+        record.updated_at = datetime.now(timezone.utc)
+        return record
+
+    async def delete_agent(self, agent_id: str) -> None:
+        self._agents.pop(agent_id, None)
+
+    # ── Session CRUD (in-memory) ──────────────────────────────────────────────
+
+    async def create_session(
+        self,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Session:
         sid = session_id or str(uuid.uuid4())
         session = Session(sid)
+        session.system_prompt = system_prompt
+        session.mcp_servers = mcp_servers or []
+        session.model = model
+        session.metadata = metadata or {}
         self._sessions[sid] = session
         self._created_at[sid] = datetime.now(timezone.utc)
         return session
@@ -181,14 +263,128 @@ class PostgresSessionStore:
         from db.database import close_db
         await close_db(self._engine)
 
-    async def create_session(self, session_id: str | None = None) -> Session:
+    # ── Agent CRUD (postgres) ─────────────────────────────────────────────────
+
+    async def create_agent(
+        self,
+        name: str,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> AgentRecord:
+        agent_id = str(uuid.uuid4())
+        now = datetime.now(timezone.utc)
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("""
+                    INSERT INTO agents (id, name, system_prompt, mcp_servers, model, metadata)
+                    VALUES (:id, :name, :system_prompt, :mcp_servers, :model, :metadata)
+                """),
+                {
+                    "id": agent_id,
+                    "name": name,
+                    "system_prompt": system_prompt,
+                    "mcp_servers": json.dumps(mcp_servers or []),
+                    "model": model,
+                    "metadata": json.dumps(metadata or {}),
+                },
+            )
+        return AgentRecord(
+            id=agent_id,
+            name=name,
+            system_prompt=system_prompt,
+            mcp_servers=mcp_servers or [],
+            model=model,
+            metadata=metadata or {},
+            created_at=now,
+            updated_at=now,
+        )
+
+    async def get_agent(self, agent_id: str) -> AgentRecord | None:
+        async with self._engine.connect() as conn:
+            row = await conn.execute(
+                text("SELECT * FROM agents WHERE id = :id"),
+                {"id": agent_id},
+            )
+            record = row.mappings().first()
+        if record is None:
+            return None
+        return self._row_to_agent(record)
+
+    async def list_agents(self) -> list[AgentRecord]:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(text("SELECT * FROM agents ORDER BY created_at DESC"))
+            records = rows.mappings().fetchall()
+        return [self._row_to_agent(r) for r in records]
+
+    async def update_agent(self, agent_id: str, **fields) -> AgentRecord | None:
+        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if not updates:
+            return await self.get_agent(agent_id)
+        json_fields = {"mcp_servers", "metadata"}
+        set_clause = ", ".join(
+            f"{k} = :{k}" for k in updates
+        ) + ", updated_at = now()"
+        params: dict = {"id": agent_id}
+        for k, v in updates.items():
+            params[k] = json.dumps(v) if k in json_fields else v
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text(f"UPDATE agents SET {set_clause} WHERE id = :id"),
+                params,
+            )
+        return await self.get_agent(agent_id)
+
+    async def delete_agent(self, agent_id: str) -> None:
+        async with self._engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
+
+    def _row_to_agent(self, r) -> AgentRecord:
+        return AgentRecord(
+            id=r["id"],
+            name=r["name"],
+            system_prompt=r["system_prompt"],
+            mcp_servers=r["mcp_servers"] if isinstance(r["mcp_servers"], list) else json.loads(r["mcp_servers"]),
+            model=r["model"],
+            metadata=r["metadata"] if isinstance(r["metadata"], dict) else json.loads(r["metadata"]),
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+
+    # ── Session CRUD (postgres) ───────────────────────────────────────────────
+
+    async def create_session(
+        self,
+        session_id: str | None = None,
+        agent_id: str | None = None,
+        system_prompt: str = "",
+        mcp_servers: list[str] | None = None,
+        model: str | None = None,
+        metadata: dict | None = None,
+    ) -> Session:
         sid = session_id or str(uuid.uuid4())
         async with self._engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO sessions (id, state) VALUES (:id, 'active')"),
-                {"id": sid},
+                text("""
+                    INSERT INTO sessions (id, state, agent_id, system_prompt, mcp_servers, model, metadata)
+                    VALUES (:id, 'active', :agent_id, :system_prompt, :mcp_servers, :model, :metadata)
+                """),
+                {
+                    "id": sid,
+                    "agent_id": agent_id,
+                    "system_prompt": system_prompt,
+                    "mcp_servers": json.dumps(mcp_servers or []),
+                    "model": model,
+                    "metadata": json.dumps(metadata or {}),
+                },
             )
         session = Session(sid)
+        session.system_prompt = system_prompt
+        session.mcp_servers = mcp_servers or []
+        session.model = model
+        session.metadata = metadata or {}
         self._cache[sid] = session
         return session
 
@@ -200,7 +396,7 @@ class PostgresSessionStore:
         # Otherwise load from DB (e.g. after restart)
         async with self._engine.connect() as conn:
             row = await conn.execute(
-                text("SELECT id, state FROM sessions WHERE id = :id"),
+                text("SELECT id, state, system_prompt, mcp_servers, model, metadata FROM sessions WHERE id = :id"),
                 {"id": session_id},
             )
             record = row.mappings().first()
@@ -210,6 +406,12 @@ class PostgresSessionStore:
 
         session = Session(session_id)
         session.state = record["state"]
+        session.system_prompt = record["system_prompt"] or ""
+        mcp = record["mcp_servers"]
+        session.mcp_servers = mcp if isinstance(mcp, list) else json.loads(mcp or "[]")
+        session.model = record["model"]
+        meta = record["metadata"]
+        session.metadata = meta if isinstance(meta, dict) else json.loads(meta or "{}")
         session.messages = await self._load_messages(session_id)
         self._cache[session_id] = session
         return session

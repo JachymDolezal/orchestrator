@@ -1,0 +1,637 @@
+# Orchestrator — Integration Guide for Claude
+
+You are reading this because you are adding an AI assistant to an existing application.
+The orchestrator handles all AI runtime concerns: streaming, approval gates, plan tracking,
+audit trail, and session persistence. Your job is to generate three thin integration pieces:
+
+1. **MCP server** — a separate Python service that exposes the app's data as tools
+2. **Frontend chat component** — a self-contained React component added to the existing UI
+3. **Agent registration** — one API call that registers the assistant with its system prompt
+
+Do not re-implement streaming, approval logic, or session management. Those are handled by
+the orchestrator. Only generate what is listed here.
+
+---
+
+## Step-by-step integration flow
+
+```
+1. Understand the app: read its data models and decide what the assistant should do
+2. Generate the MCP server (tools connecting the app's backend to the orchestrator)
+3. Generate the frontend chat component (wired to the orchestrator SSE API)
+4. Register the agent (POST /agents — system prompt + MCP server URL)
+5. Update the frontend to create sessions with that agent_id
+```
+
+---
+
+## MCP Server
+
+The MCP server is a **separate Python service** that the orchestrator calls to execute tools.
+It runs alongside the app's backend and has direct access to the app's database or API.
+
+### File structure
+
+```
+mcp_server/
+  main.py          ← entry point
+  tools.py         ← tool definitions
+  requirements.txt ← mcp[cli], fastapi, uvicorn, sqlalchemy, asyncpg (or whatever the app uses)
+```
+
+### Complete example
+
+```python
+# tools.py
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("my-app")
+
+@mcp.tool()
+async def list_records(status: str = "") -> str:
+    """List records from the database, optionally filtered by status.
+
+    ::policy::{"risk": "low"}
+    """
+    # query your database here
+    return '[{"id": "1", "name": "Example"}]'
+
+
+@mcp.tool()
+async def update_record(record_id: str, field: str, value: str) -> str:
+    """Update a single field on a record.
+
+    ::policy::{"risk": "medium"}
+    """
+    # update your database here
+    return f'{{"updated": "{record_id}", "field": "{field}", "value": "{value}"}}'
+
+
+@mcp.tool()
+async def delete_record(record_id: str) -> str:
+    """Permanently delete a record and all related data.
+
+    ::policy::{"risk": "high", "approver_role": "manager"}
+    """
+    # delete from your database here
+    return f'{{"deleted": "{record_id}"}}'
+```
+
+```python
+# main.py
+from tools import mcp
+
+if __name__ == "__main__":
+    mcp.run(transport="streamable-http", host="0.0.0.0", port=8001)
+```
+
+### Tool writing rules
+
+**Names:** `snake_case`, descriptive — `list_employees` not `get_data`.
+
+**Risk policy** (embed in the docstring after `::policy::`):
+- `low` — read-only queries, no side effects
+- `medium` — single-record writes (update one field, create one record)
+- `high` — destructive or bulk operations (delete, bulk update); add `"approver_role"` for escalation
+
+**Return value:** always a plain string. For structured data return JSON as a string.
+
+**Errors:** return a JSON string with `"error"` and `"suggestion"` keys so the LLM can self-correct:
+```python
+return '{"error": "Record not found", "suggestion": "Call list_records to find the correct id"}'
+```
+
+**Input schema:** every parameter must have a type annotation. Use `str`, `int`, `float`, `bool`.
+Add a docstring line for each parameter explaining valid values.
+
+### Running the MCP server
+
+```bash
+cd mcp_server
+pip install -r requirements.txt
+python main.py
+# Server starts at http://localhost:8001
+# Orchestrator will connect to http://localhost:8001/mcp
+```
+
+---
+
+## Frontend Chat Component
+
+Generate a self-contained React component. Copy it into the existing app's component directory.
+Do not create a separate package. The component must handle all orchestrator communication internally.
+
+### API contract
+
+All requests require: `Authorization: Bearer {ORCHESTRATOR_API_KEY}`
+
+| Action | Method | Path | Body | Response |
+|--------|--------|------|------|----------|
+| Create session | POST | `/sessions` | `{"agent_id": "..."}` | `{"session_id": "..."}` |
+| Send message | POST | `/chat/{session_id}/message` | `{"message": "..."}` | 202 accepted |
+| Stream events | GET | `/chat/{session_id}/stream` | — | SSE stream |
+| Confirm approval | POST | `/chat/{session_id}/confirm` | `{"approved": bool, "args": {}}` | 200 |
+| Cancel | POST | `/chat/{session_id}/cancel` | — | 200 |
+
+### SSE event reference
+
+Connect with `fetch` + `ReadableStream`. Every event has `event:` and `data:` fields.
+Parse `data` as JSON. Handle each event type:
+
+| `event` | `data` fields | What to do |
+|---------|---------------|------------|
+| `text_delta` | `text: string` | Append to the current streaming assistant bubble |
+| `tool_call.started` | `call_id, tool, args` | Show an inline "using tool…" indicator |
+| `tool_call.result` | `call_id, tool, result` | Hide the indicator |
+| `approval_request.created` | `request_id, tool, args, call_id, risk, approver_role` | Push an approval card into the message list; disable input |
+| `approval_request.resolved` | `request_id, decision, decided_by` | Update the card to show the decision |
+| `plan.created` | `plan_id, goal, steps: [{id, description}]` | Show a plan tracker with all steps |
+| `plan.step.started` | `plan_id, step_id, description` | Highlight the current step |
+| `plan.step.completed` | `plan_id, step_id` | Mark step as done |
+| `plan.step.failed` | `plan_id, step_id, reason` | Mark step as failed |
+| `plan.failed` | `plan_id, message` | Show failure, dismiss tracker |
+| `plan.cancelled` | `plan_id` | Dismiss tracker |
+| `session.completed` | `message` | End streaming, re-enable input |
+| `session.cancelled` | — | Re-enable input |
+| `session.awaiting_input` | `question` | Re-enable input (agent is waiting for user reply) |
+| `error` | `message` | Show error in message list, re-enable input |
+
+### Key design rule — approvals are inline, not modal
+
+When `approval_request.created` arrives, **push an approval card into the message list**
+at the current position — do not use a modal, a footer bar, or a text prompt.
+The conversation pauses visually at that card. When the user clicks Approve or Reject,
+POST to `/confirm` and update the card in place to show the outcome. Streaming then resumes.
+
+For `risk: "high"` the card shows "Waiting for external approval…" with no buttons
+(the decision comes via webhook from an external system).
+
+### Component template
+
+```tsx
+// OrchestratorChat.tsx
+import { useState, useRef } from 'react'
+
+const ORCHESTRATOR_URL = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://localhost:8000'
+const API_KEY          = import.meta.env.VITE_ORCHESTRATOR_API_KEY ?? ''
+const AGENT_ID         = import.meta.env.VITE_ORCHESTRATOR_AGENT_ID ?? ''
+
+// ── Message types ─────────────────────────────────────────────────────────────
+
+type TextMessage = { kind: 'text'; role: 'user' | 'assistant'; content: string }
+type ApprovalMessage = {
+  kind: 'approval'
+  request_id: string
+  tool: string
+  args: Record<string, unknown>
+  risk: string
+  approver_role: string
+  state: 'pending' | 'approved' | 'rejected' | 'waiting_external'
+  decided_by?: string
+}
+type ChatMessage = TextMessage | ApprovalMessage
+
+// ── Component ─────────────────────────────────────────────────────────────────
+
+export default function OrchestratorChat() {
+  const [sessionId, setSessionId]   = useState<string | null>(null)
+  const [messages, setMessages]     = useState<ChatMessage[]>([])
+  const [input, setInput]           = useState('')
+  const [busy, setBusy]             = useState(false)
+  const abortRef                    = useRef<AbortController | null>(null)
+
+  const h = { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' }
+
+  // ── Session init ───────────────────────────────────────────────────────────
+
+  async function getOrCreateSession(): Promise<string> {
+    if (sessionId) return sessionId
+    const res = await fetch(`${ORCHESTRATOR_URL}/sessions`, {
+      method: 'POST', headers: h,
+      body: JSON.stringify({ agent_id: AGENT_ID }),
+    })
+    const { session_id } = await res.json()
+    setSessionId(session_id)
+    return session_id
+  }
+
+  // ── Send message ───────────────────────────────────────────────────────────
+
+  async function sendMessage() {
+    if (!input.trim() || busy) return
+    const text = input.trim()
+    setInput('')
+    setMessages(m => [...m, { kind: 'text', role: 'user', content: text }])
+    setBusy(true)
+
+    const sid = await getOrCreateSession()
+    await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/message`, {
+      method: 'POST', headers: h, body: JSON.stringify({ message: text }),
+    })
+
+    abortRef.current = new AbortController()
+    await streamEvents(sid, abortRef.current.signal)
+  }
+
+  // ── SSE stream ─────────────────────────────────────────────────────────────
+
+  async function streamEvents(sid: string, signal: AbortSignal) {
+    const res = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/stream`, { headers: h, signal })
+    const reader = res.body!.getReader()
+    const dec = new TextDecoder()
+    let buf = '', eventType = '', eventData = ''
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        const lines = buf.split('\n')
+        buf = lines.pop() ?? ''
+
+        for (const line of lines) {
+          if (line.startsWith('event: '))      eventType = line.slice(7).trim()
+          else if (line.startsWith('data: '))  eventData = line.slice(6).trim()
+          else if (line === '' && eventType) {
+            handleEvent(sid, eventType, eventData ? JSON.parse(eventData) : {})
+            eventType = ''; eventData = ''
+          }
+        }
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') {
+        setMessages(m => [...m, { kind: 'text', role: 'assistant', content: `Connection error: ${e?.message}` }])
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // ── Event handler ──────────────────────────────────────────────────────────
+
+  function handleEvent(sid: string, type: string, data: any) {
+    switch (type) {
+
+      case 'text_delta':
+        setMessages(m => {
+          const last = m[m.length - 1]
+          if (last?.kind === 'text' && last.role === 'assistant') {
+            return [...m.slice(0, -1), { ...last, content: last.content + data.text }]
+          }
+          return [...m, { kind: 'text', role: 'assistant', content: data.text }]
+        })
+        break
+
+      // Approval card pushed inline into the message list
+      case 'approval_request.created': {
+        const isExternal = data.risk === 'high'
+        const card: ApprovalMessage = {
+          kind: 'approval',
+          request_id: data.request_id,
+          tool: data.tool,
+          args: data.args,
+          risk: data.risk,
+          approver_role: data.approver_role,
+          state: isExternal ? 'waiting_external' : 'pending',
+        }
+        setMessages(m => [...m, card])
+        break
+      }
+
+      case 'approval_request.resolved':
+        setMessages(m => m.map(msg =>
+          msg.kind === 'approval' && msg.request_id === data.request_id
+            ? { ...msg, state: data.decision, decided_by: data.decided_by }
+            : msg
+        ))
+        break
+
+      case 'session.completed':
+      case 'session.cancelled':
+      case 'session.awaiting_input':
+        setBusy(false)
+        break
+
+      case 'error':
+        setMessages(m => [...m, { kind: 'text', role: 'assistant', content: `Error: ${data.message}` }])
+        setBusy(false)
+        break
+    }
+  }
+
+  // ── Approval confirm ───────────────────────────────────────────────────────
+
+  async function confirm(requestId: string, approved: boolean, args: Record<string, unknown>) {
+    if (!sessionId) return
+    // Optimistically update card state
+    setMessages(m => m.map(msg =>
+      msg.kind === 'approval' && msg.request_id === requestId
+        ? { ...msg, state: approved ? 'approved' : 'rejected' }
+        : msg
+    ))
+    await fetch(`${ORCHESTRATOR_URL}/chat/${sessionId}/confirm`, {
+      method: 'POST', headers: h,
+      body: JSON.stringify({ approved, args }),
+    })
+  }
+
+  // ── Cancel ─────────────────────────────────────────────────────────────────
+
+  async function cancel() {
+    if (!sessionId) return
+    abortRef.current?.abort()
+    await fetch(`${ORCHESTRATOR_URL}/chat/${sessionId}/cancel`, { method: 'POST', headers: h })
+  }
+
+  // ── Render ─────────────────────────────────────────────────────────────────
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+
+      {/* Message list */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+        {messages.map((msg, i) => {
+          if (msg.kind === 'text') {
+            return (
+              <div key={i} style={{ textAlign: msg.role === 'user' ? 'right' : 'left', marginBottom: 8 }}>
+                <span style={{
+                  display: 'inline-block',
+                  background: msg.role === 'user' ? '#f60' : '#f0f0f0',
+                  color: msg.role === 'user' ? '#fff' : '#000',
+                  padding: '8px 14px', borderRadius: 12, maxWidth: '75%',
+                  whiteSpace: 'pre-wrap', textAlign: 'left',
+                }}>
+                  {msg.content}
+                </span>
+              </div>
+            )
+          }
+
+          // Approval card — inline in the message flow
+          if (msg.kind === 'approval') {
+            const resolved = msg.state === 'approved' || msg.state === 'rejected'
+            const waiting  = msg.state === 'waiting_external'
+            return (
+              <div key={i} style={{
+                margin: '12px 0', padding: 14, borderRadius: 10,
+                border: `1px solid ${resolved ? (msg.state === 'approved' ? '#4caf50' : '#f44336') : '#ff9800'}`,
+                background: resolved ? (msg.state === 'approved' ? '#f1fff1' : '#fff1f1') : '#fff8e1',
+              }}>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                  {waiting ? '⏳ Waiting for external approval' : resolved ? `✓ ${msg.state}` : '⚠ Approval required'}
+                  {msg.decided_by && <span style={{ fontWeight: 400, marginLeft: 8 }}>by {msg.decided_by}</span>}
+                </div>
+                <div style={{ fontSize: 13, marginBottom: 8 }}>
+                  <strong>Tool:</strong> {msg.tool} &nbsp;
+                  <span style={{ color: '#888' }}>risk: {msg.risk}</span>
+                  {msg.approver_role && msg.approver_role !== 'user' &&
+                    <span style={{ color: '#888' }}> · approver: {msg.approver_role}</span>}
+                </div>
+                <pre style={{ fontSize: 12, background: '#f5f5f5', padding: 8, borderRadius: 6, overflowX: 'auto' }}>
+                  {JSON.stringify(msg.args, null, 2)}
+                </pre>
+                {msg.state === 'pending' && (
+                  <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                    <button
+                      onClick={() => confirm(msg.request_id, true, msg.args)}
+                      style={{ padding: '6px 18px', background: '#4caf50', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => confirm(msg.request_id, false, msg.args)}
+                      style={{ padding: '6px 18px', background: '#f44336', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          }
+        })}
+      </div>
+
+      {/* Input bar */}
+      <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid #ddd' }}>
+        <input
+          value={input}
+          onChange={e => setInput(e.target.value)}
+          onKeyDown={e => e.key === 'Enter' && !e.shiftKey && sendMessage()}
+          disabled={busy}
+          placeholder="Ask the assistant…"
+          style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: '1px solid #ccc' }}
+        />
+        {busy
+          ? <button onClick={cancel} style={{ padding: '8px 16px', borderRadius: 8 }}>Cancel</button>
+          : <button onClick={sendMessage} style={{ padding: '8px 16px', borderRadius: 8 }}>Send</button>
+        }
+      </div>
+    </div>
+  )
+}
+```
+
+### Environment variables (add to the app's `.env`)
+
+```
+VITE_ORCHESTRATOR_URL=http://localhost:8000
+VITE_ORCHESTRATOR_API_KEY=your-api-key
+VITE_ORCHESTRATOR_AGENT_ID=uuid-from-post-agents
+```
+
+---
+
+## Agent Registration
+
+After the MCP server is running, register the agent once:
+
+```bash
+curl -X POST http://localhost:8000/agents \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "My App Assistant",
+    "system_prompt": "You are an AI assistant embedded in My App...",
+    "mcp_servers": ["http://localhost:8001"],
+    "metadata": {"app": "my-app"}
+  }'
+# Response: {"agent_id": "uuid-here", ...}
+# Set AGENT_ID in the frontend component to this value.
+```
+
+---
+
+## System Prompt Writing Guide
+
+The system prompt is the single most important thing for assistant quality. Include:
+
+**1. Role and context** — what the app is, who the user is, what the assistant can help with.
+
+**2. Tool usage rules:**
+- Always query the database before answering questions about data (never invent)
+- For write operations: show the user what will change and confirm before executing
+- After any write: immediately call a read tool to verify the change was saved
+- If a tool returns an error with a `suggestion`, follow it
+
+**3. Data format rules** — currency symbols, date formats, language (if not English).
+
+**4. Boundaries** — what the assistant should not do (e.g. "do not modify payroll records directly").
+
+**Example:**
+```
+You are an AI assistant embedded in the Workforce HR platform. You help HR managers
+query and update employee records, contracts, and payroll data.
+
+Rules:
+- Always query the database before answering questions — never guess at data values
+- Before updating any record: tell the user what you are about to change and wait for confirmation
+- After any update: call a read tool to confirm the change was saved correctly
+- If a tool returns {"error": ...}, read the "suggestion" field and follow it
+- Respond in the same language the user writes in
+- Format money as "60 000 CZK", dates as "DD.MM.YYYY"
+```
+
+---
+
+## Orchestrator API Reference
+
+Base URL: configured per deployment (e.g. `http://localhost:8000`)
+Auth: `Authorization: Bearer {API_KEY}` on every request
+
+### Agents
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/agents` | Create agent → 201 `{agent_id, name, system_prompt, mcp_servers, model, metadata}` |
+| GET | `/agents` | List all agents |
+| GET | `/agents/{agent_id}` | Get one agent |
+| PUT | `/agents/{agent_id}` | Update agent (partial — only provided fields) |
+| DELETE | `/agents/{agent_id}` | Delete agent → 204 |
+| POST | `/agents/tools/reload` | Invalidate MCP tool cache; body `{"mcp_urls": []}` (empty = all) |
+
+### Sessions
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/sessions` | Create session; body `{"agent_id": "...", "session_id": "optional", "metadata": {}}` |
+| GET | `/sessions` | List sessions |
+| GET | `/sessions/{session_id}` | Get session with message history |
+| DELETE | `/sessions/{session_id}` | Delete session |
+
+### Chat
+
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/chat/{session_id}/message` | Send message → 202 (async) |
+| GET | `/chat/{session_id}/stream` | SSE event stream (use `Last-Event-ID` header for reconnect) |
+| POST | `/chat/{session_id}/confirm` | Resolve medium-risk approval; body `{"approved": bool, "args": {}}` |
+| POST | `/chat/{session_id}/cancel` | Cancel the running turn |
+
+### Approvals (high-risk escalation)
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/approvals/pending?role=manager` | List pending approvals for a role |
+| GET | `/approvals/{approval_id}` | Get approval details |
+| POST | `/approvals/{approval_id}/respond` | Resolve; body `{"approved": bool, "decided_by": "name"}` |
+
+---
+
+## Common Pitfalls
+
+Issues discovered when integrating the orchestrator into real apps.
+
+### 1. SSE requires fetch, not EventSource
+
+The browser's native `EventSource` API cannot send custom headers, so
+`Authorization: Bearer {API_KEY}` cannot be attached. Use `fetch` + `ReadableStream` for the
+`/chat/{session_id}/stream` endpoint:
+
+```tsx
+const resp = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/stream`, {
+  headers: { Authorization: `Bearer ${API_KEY}` },
+  signal: abortController.signal,
+})
+const reader = resp.body!.getReader()
+// parse SSE lines manually (see component template above)
+```
+
+Store the `AbortController` instead of the `EventSource` reference, and call `.abort()` on cancel or clear.
+
+### 2. MCP tools cannot import from the app's backend internals
+
+The MCP server is a separate Python process. It cannot do `from app.routers.x import y`.
+
+**For read operations:** connect to the same PostgreSQL database directly with `asyncpg` or
+SQLAlchemy. Define only the tables you need — you don't need to duplicate all ORM models.
+
+**For operations that require complex business logic** (PDF generation, template rendering,
+tax calculations): expose a dedicated HTTP endpoint in the app's backend and call it from
+the MCP tool using `httpx`:
+
+```python
+@mcp.tool()
+async def generate_document(employee_id: str, contract_id: str) -> str:
+    """Generate a PDF document via the backend service.
+    ::policy::{"risk": "medium"}
+    """
+    async with httpx.AsyncClient() as client:
+        resp = await client.post(
+            f"{HR_BACKEND_URL}/hr/employees/{employee_id}/contracts/{contract_id}/generate-document",
+            json={"doc_type": "contract"},
+        )
+        return resp.text
+```
+
+### 3. FastMCP optional parameters — use empty-string defaults
+
+FastMCP does not cleanly support `Optional[str] = None` parameters. Use empty strings
+as defaults and convert to `None` inside the implementation:
+
+```python
+# Do this:
+@mcp.tool()
+async def search_records(name: str = "", status: str = "") -> str:
+    return await _search(name=name or None, status=status or None)
+
+# Not this (may cause schema issues):
+@mcp.tool()
+async def search_records(name: Optional[str] = None) -> str: ...
+```
+
+### 4. Agent ID bootstrapping
+
+The `VITE_ORCHESTRATOR_AGENT_ID` env var must be set **after** the agent is registered.
+The typical workflow:
+
+```bash
+# 1. Start the MCP server
+cd mcp-server && uv run python main.py
+
+# 2. Start the orchestrator
+cd orchestrator && uv run python main.py
+
+# 3. Register the agent (one-time)
+curl -X POST http://localhost:9000/agents \
+  -H "Authorization: Bearer dev" \
+  -d '{"name": "HR Assistant", "system_prompt": "...", "mcp_servers": ["http://localhost:8001"]}'
+# → {"agent_id": "abc-123", ...}
+
+# 4. Set in frontend .env
+echo "VITE_ORCHESTRATOR_AGENT_ID=abc-123" >> .env
+
+# 5. Rebuild / restart the frontend dev server
+```
+
+For development, it is fine to leave `VITE_ORCHESTRATOR_AGENT_ID` empty — the frontend
+will create an agent-less session that uses the orchestrator's default model with no system prompt.
+
+### 5. asyncpg vs SQLAlchemy in the MCP server
+
+For a brand-new MCP server with raw SQL:
+- **asyncpg** — simpler, no ORM overhead, works great for SELECT and parameterised INSERT/UPDATE
+- **SQLAlchemy async** — better if you want query building helpers or already have models
+
+Both are fine. The example in this guide uses asyncpg. Use `$1, $2, ...` for positional
+parameters (asyncpg style), not `?` (sqlite style) or `%(name)s` (psycopg2 style).

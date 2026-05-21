@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from core.session import Session
 
+from api.routes.agents import router as agents_router
 from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
 from api.routes.sessions import router as sessions_router
@@ -33,6 +34,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Orchestrator", lifespan=lifespan)
+app.include_router(agents_router)
 app.include_router(chat_router)
 app.include_router(sessions_router)
 app.include_router(approvals_router)

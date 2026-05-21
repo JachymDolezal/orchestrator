@@ -45,6 +45,8 @@ class ToolCallResultPayload(BaseModel):
 class ApprovalRequestPayload(BaseModel):
     request_id: str
     tool: str
+    args: dict
+    call_id: str
     risk: str
     approver_role: str = ""
 

@@ -7,6 +7,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from config import Settings
 from core.session import Session
 from core.store import SessionStore
+from models.agents import AgentRecord
 
 settings = Settings()
 
@@ -25,3 +26,10 @@ async def get_session(session_id: str, store=Depends(get_store)) -> Session:
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
     return session
+
+
+async def get_agent(agent_id: str, store=Depends(get_store)) -> AgentRecord:
+    agent = await store.get_agent(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found.")
+    return agent
