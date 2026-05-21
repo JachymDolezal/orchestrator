@@ -1,0 +1,249 @@
+/* Dashboard — Harmonum Design */
+.app {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 2rem 24px;
+  text-align: center;
+}
+
+.toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-bottom: 1em;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  padding: 2px;
+  display: inline-flex;
+  float: right;
+}
+
+.toolbar button {
+  padding: 5px 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all .15s;
+  font-family: 'DM Sans', sans-serif;
+}
+
+.toolbar button:hover,
+.toolbar button.active {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.lang-select {
+  padding: 5px 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: 'DM Sans', sans-serif;
+  cursor: pointer;
+}
+
+.description {
+  color: var(--text-muted);
+  font-size: 16px;
+  max-width: 700px;
+  margin: 0 auto 2em;
+  line-height: 1.7;
+}
+
+h1 {
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.5px;
+}
+
+.message {
+  color: var(--text-muted);
+  font-size: 16px;
+}
+
+.card {
+  padding: 2em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  margin-bottom: 1em;
+}
+
+.card p {
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-top: 1em;
+}
+
+button {
+  padding: 9px 20px;
+  font-size: 14px;
+  font-weight: 500;
+  font-family: 'DM Sans', sans-serif;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: all .12s;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+button:hover {
+  background: var(--surface2);
+}
+
+button:active {
+  transform: scale(0.97);
+}
+
+button:focus,
+button:focus-visible {
+  outline: 2px solid var(--h-orange);
+  outline-offset: 2px;
+}
+
+.expired {
+  color: var(--danger) !important;
+  font-weight: 700;
+}
+
+button.sign-out {
+  margin-top: 1em;
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+}
+
+button.sign-out:hover {
+  background: rgba(200, 50, 50, 0.07);
+}
+
+.upload-area {
+  margin: 1em 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1em;
+}
+
+.uploading {
+  color: var(--h-orange);
+  font-weight: 600;
+}
+
+.gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  margin-top: 1em;
+}
+
+.gallery-item {
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.gallery-item img {
+  width: 100%;
+  height: 150px;
+  object-fit: contain;
+  background: var(--surface2);
+  padding: 0.5em;
+}
+
+.gallery-item-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25em;
+  padding: 0.5em;
+}
+
+.gallery-placeholder {
+  width: 100%;
+  height: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface2);
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.gallery-item-name {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.gallery-item-meta {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+button.delete-btn {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  font-size: 11px;
+  padding: 3px 10px;
+}
+
+button.delete-btn:hover {
+  background: rgba(200, 50, 50, 0.07);
+}
+
+.powered-by {
+  margin-top: 3em;
+  padding: 1.5em 0;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.powered-by a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  color: var(--text-faint);
+  text-decoration: none;
+  font-size: 11px;
+  transition: color 0.2s;
+}
+
+.powered-by a:hover {
+  color: var(--h-orange);
+}
+
+.powered-by-logo {
+  width: 20px;
+  height: 20px;
+}
+
+.hr-link-btn {
+  background: var(--h-orange);
+  color: white;
+  border: 1px solid var(--h-orange);
+  padding: 9px 20px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: 'DM Sans', sans-serif;
+  transition: all .12s;
+}
+
+.hr-link-btn:hover {
+  background: var(--h-orange-hover);
+  border-color: var(--h-orange-hover);
+}

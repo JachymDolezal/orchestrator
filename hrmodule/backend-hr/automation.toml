@@ -1,0 +1,15 @@
+[deployment]
+image = "internal/tomasdolezal-play-2-hr-module-backend-hr:shaaf19ad1e87703b6166034cd1bd134caa915ccb49"
+expose = true
+id = "ccdc7b2b-382c-47f3-ad01-8d8946a9e51b"
+
+[secrets]
+dev = [ "toggl", "anthropic",]
+staging = [ "toggl", "anthropic",]
+production = [ "toggl", "anthropic",]
+
+[services.postgres]
+enabled = true
+
+[services.minio]
+enabled = true

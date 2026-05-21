@@ -1,0 +1,62 @@
+/* Harmonum Design System v2.0 */
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap');
+
+:root, [data-theme="light"] {
+  --bg: #F2F2F0;
+  --surface: #FFFFFF;
+  --surface2: #EBEBEB;
+  --surface3: #E0E0E0;
+  --border: #CCCCCC;
+  --border2: #BBBBBB;
+  --text: #111111;
+  --text-muted: #555555;
+  --text-faint: #999999;
+  --h-orange: #F5821F;
+  --h-orange-hover: #D96E10;
+  --success: #1E8A4A;
+  --warning: #F5821F;
+  --danger: #C83232;
+  --info: #2E7DC8;
+}
+
+[data-theme="dark"] {
+  --bg: #1E1E1E;
+  --surface: #2B2B2B;
+  --surface2: #333333;
+  --surface3: #3D3D3D;
+  --border: #444444;
+  --border2: #555555;
+  --text: #EEEEEE;
+  --text-muted: #AAAAAA;
+  --text-faint: #666666;
+  --h-orange: #F5821F;
+  --h-orange-hover: #D96E10;
+  --success: #1E8A4A;
+  --warning: #F5821F;
+  --danger: #C83232;
+  --info: #2E7DC8;
+}
+
+:root {
+  font-family: 'DM Sans', sans-serif;
+  font-size: 16px;
+  line-height: 1.7;
+  font-weight: 400;
+  color: var(--text);
+  background-color: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+}

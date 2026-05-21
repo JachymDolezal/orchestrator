@@ -1,0 +1,8 @@
+[deployment]
+image = "internal/tomasdolezal-play-2-hr-module-internal-frontend-hr:shaab8ad9c78363a56b9d4d3178f620619cf48557ca"
+id = "54290abf-2e17-48e0-86d7-3fdbb88eb8cd"
+
+[expose_to]
+dev = [ "/admin" ]
+staging = [ "/admin", "/hr", "/management" ]
+production = [ "/admin", "/hr" , "/management" ]
