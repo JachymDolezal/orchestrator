@@ -18,10 +18,16 @@ the orchestrator. Only generate what is listed here.
 ```
 1. Understand the app: read its data models and decide what the assistant should do
 2. Generate the MCP server (tools connecting the app's backend to the orchestrator)
-3. Generate the frontend chat component (wired to the orchestrator SSE API)
+3. Write the system prompt  →  save as docs/agent-system-prompt.md in the app's repo
 4. Register the agent (POST /agents — system prompt + MCP server URL)
-5. Update the frontend to create sessions with that agent_id
+5. Generate the frontend chat component (wired to the orchestrator SSE API)
+6. Update the frontend to create sessions with that agent_id
 ```
+
+**Before writing the system prompt, read [`docs/system-prompt-guide.md`](docs/system-prompt-guide.md).**
+It explains what the orchestrator handles automatically (approval gates, streaming, session
+persistence) so you do not duplicate that logic in the prompt. It also has the curl command
+to register the agent and a worked example from the HR module integration.
 
 ---
 
@@ -118,6 +124,13 @@ python main.py
 
 ## Frontend Chat Component
 
+> **Shared UI components — read [`docs/ui-components-spec.md`](docs/ui-components-spec.md) first.**
+> The orchestrator defines a standard set of React components (approval card, tool badge,
+> markdown renderer, SSE streaming hook) that every integration must use consistently.
+> The reference implementation lives in
+> `hrmodule/internal-frontend-hr/src/hr/AiChatPage.tsx`.
+> Do not invent your own approval UI or markdown renderer — adapt from the reference.
+
 Generate a self-contained React component. Copy it into the existing app's component directory.
 Do not create a separate package. The component must handle all orchestrator communication internally.
 
@@ -154,6 +167,7 @@ Parse `data` as JSON. Handle each event type:
 | `session.completed` | `message` | End streaming, re-enable input |
 | `session.cancelled` | — | Re-enable input |
 | `session.awaiting_input` | `question` | Re-enable input (agent is waiting for user reply) |
+| `session.context_limit` | `message` | Conversation hit iteration limit — show "New conversation" banner, disable input until user starts fresh |
 | `error` | `message` | Show error in message list, re-enable input |
 
 ### Key design rule — approvals are inline, not modal

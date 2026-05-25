@@ -117,6 +117,43 @@ function renderMarkdown(text: string, navigate?: (p: string) => void): React.Rea
   return <>{elements}</>
 }
 
+// ── Approval card helpers ─────────────────────────────────────────────────────
+
+const TOOL_LABELS: Record<string, string> = {
+  create_employee: 'Create employee',
+  update_employee: 'Update employee',
+  create_contract: 'Create contract',
+  update_contract: 'Update contract',
+  delete_contract: 'Delete contract',
+  undo_change: 'Undo change',
+  generate_contract_document: 'Generate document',
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  first_name: 'First name', last_name: 'Last name', name: 'Employee',
+  employee_name: 'Employee', email_work: 'Work email', email_personal: 'Personal email',
+  phone_work: 'Work phone', phone_personal: 'Personal phone', department: 'Department',
+  position: 'Position', hire_date: 'Hire date', contract_type: 'Contract type',
+  employer: 'Employer', hourly_rate: 'Hourly rate', monthly_rate: 'Monthly rate',
+  rate_currency: 'Currency', valid_from: 'Valid from', valid_to: 'Valid to',
+  weekly_hours: 'Weekly hours (h)', notice_period_days: 'Notice period (days)',
+  field: 'Field', value: 'New value', doc_type: 'Document type',
+  reason: 'Reason', audit_id: 'Change ID', status: 'Status',
+}
+
+function fieldLabel(key: string) {
+  return FIELD_LABELS[key] ?? key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+}
+
+function fieldValue(key: string, val: unknown): string {
+  if (val === null || val === undefined || val === '') return '—'
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No'
+  if ((key === 'hourly_rate' || key === 'monthly_rate') && typeof val === 'number')
+    return `${val.toLocaleString()} CZK`
+  if (key === 'weekly_hours' && typeof val === 'number') return `${val} h/week`
+  return String(val)
+}
+
 // ── Approval card ─────────────────────────────────────────────────────────────
 
 function ApprovalCard({
@@ -126,8 +163,11 @@ function ApprovalCard({
   item: ApprovalMessage
   onConfirm: (requestId: string, approved: boolean) => void
 }) {
-  const riskColor = item.risk === 'high' ? 'var(--error, #e53e3e)' : item.risk === 'medium' ? 'var(--h-orange, #e07b39)' : 'var(--success, #38a169)'
-  const riskLabel = item.risk === 'high' ? 'High risk' : item.risk === 'medium' ? 'Medium risk' : 'Low risk'
+  const riskColor = item.risk === 'high' ? 'var(--error, #e53e3e)' : 'var(--h-orange, #e07b39)'
+  const riskLabel = item.risk === 'high' ? 'High risk' : 'Needs approval'
+  const toolLabel = TOOL_LABELS[item.tool] ?? item.tool.replace(/_/g, ' ')
+
+  const args = Object.entries(item.args).filter(([, v]) => v !== null && v !== undefined && v !== '')
 
   return (
     <div style={{
@@ -138,36 +178,41 @@ function ApprovalCard({
       maxWidth: '80%',
       fontSize: 13,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
         <span style={{ background: riskColor, color: '#fff', borderRadius: 4, padding: '2px 8px', fontSize: 11, fontWeight: 600 }}>{riskLabel}</span>
-        <span style={{ fontWeight: 600 }}>{item.tool}</span>
+        <span style={{ fontWeight: 600 }}>{toolLabel}</span>
       </div>
 
-      {Object.keys(item.args).length > 0 && (
-        <div style={{ background: 'var(--surface)', borderRadius: 4, padding: '6px 10px', marginBottom: 10, fontFamily: 'monospace', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-          {JSON.stringify(item.args, null, 2)}
+      {/* Args as field/value rows */}
+      {args.length > 0 && (
+        <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {args.map(([key, val]) => (
+            <div key={key} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+              <span style={{ color: 'var(--text-muted)', minWidth: 130, fontSize: 12 }}>{fieldLabel(key)}</span>
+              <span style={{ fontWeight: 500 }}>{fieldValue(key, val)}</span>
+            </div>
+          ))}
         </div>
       )}
 
+      {/* Actions / status */}
       {item.state === 'pending' && (
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="hr-btn hr-btn-primary" style={{ fontSize: 12, padding: '4px 14px' }} onClick={() => onConfirm(item.request_id, true)}>Approve</button>
           <button className="hr-btn" style={{ fontSize: 12, padding: '4px 14px' }} onClick={() => onConfirm(item.request_id, false)}>Reject</button>
         </div>
       )}
-
       {item.state === 'approved' && (
         <div style={{ color: 'var(--success, #38a169)', fontWeight: 600, fontSize: 12 }}>
           ✓ Approved{item.decided_by ? ` by ${item.decided_by}` : ''}
         </div>
       )}
-
       {item.state === 'rejected' && (
         <div style={{ color: 'var(--error, #e53e3e)', fontWeight: 600, fontSize: 12 }}>
           ✗ Rejected{item.decided_by ? ` by ${item.decided_by}` : ''}
         </div>
       )}
-
       {item.state === 'waiting_external' && (
         <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
           Waiting for {item.approver_role || 'external'} approval…
@@ -216,6 +261,7 @@ export default function AiChatPage() {
   const [items, setItems] = useState<ChatItem[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [contextLimitReached, setContextLimitReached] = useState(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const esRef = useRef<EventSource | null>(null)
@@ -326,6 +372,8 @@ export default function AiChatPage() {
                   ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
                   : item
               ))
+            } else if (type === 'session.context_limit') {
+              setContextLimitReached(true)
             } else if (type === 'session.completed' || type === 'session.cancelled') {
               setItems(prev => prev.map(item =>
                 item.kind === 'text' && item.role === 'assistant' && (item as TextMessage).streaming
@@ -379,6 +427,7 @@ export default function AiChatPage() {
     setSessionId(null)
     setItems([])
     setBusy(false)
+    setContextLimitReached(false)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -461,7 +510,11 @@ export default function AiChatPage() {
           return null
         })}
 
-        {busy && items[items.length - 1]?.kind !== 'text' && (
+        {busy && (() => {
+          const last = items[items.length - 1]
+          const isStreaming = last?.kind === 'text' && (last as TextMessage).role === 'assistant' && (last as TextMessage).streaming
+          return !isStreaming
+        })() && (
           <div style={{ alignSelf: 'flex-start', padding: '10px 14px', background: 'var(--surface2)', borderRadius: '12px 12px 12px 2px', fontSize: 14, color: 'var(--text-muted)' }}>
             Thinking…
           </div>
@@ -469,6 +522,27 @@ export default function AiChatPage() {
 
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Context limit banner */}
+      {contextLimitReached && (
+        <div style={{
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          padding: '10px 14px',
+          background: 'var(--surface2)',
+          borderTop: '1px solid var(--border)',
+          fontSize: 13,
+          color: 'var(--text-muted)',
+        }}>
+          <span>This conversation has reached its limit. Start a new chat to continue.</span>
+          <button className="hr-btn hr-btn-primary" style={{ fontSize: 12, whiteSpace: 'nowrap' }} onClick={handleClear}>
+            New conversation
+          </button>
+        </div>
+      )}
 
       {/* Input */}
       <div style={{ flexShrink: 0, display: 'flex', gap: 8, padding: '12px 0', borderTop: '1px solid var(--border)' }}>
@@ -481,12 +555,12 @@ export default function AiChatPage() {
           onChange={e => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           rows={1}
-          disabled={busy}
+          disabled={busy || contextLimitReached}
         />
         <button
           className="hr-btn hr-btn-primary"
           onClick={() => handleSend()}
-          disabled={busy || !input.trim()}
+          disabled={busy || !input.trim() || contextLimitReached}
           style={{ alignSelf: 'flex-end' }}
         >
           Send

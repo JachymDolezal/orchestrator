@@ -1,8 +1,7 @@
 """Shared FastAPI dependencies — auth, store, and session resolution."""
 
-from typing import Optional
-
-from fastapi import Depends, Header, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from config import Settings
 from core.session import Session
@@ -11,9 +10,11 @@ from models.agents import AgentRecord
 
 settings = Settings()
 
+_bearer = HTTPBearer()
 
-async def require_auth(authorization: Optional[str] = Header(None)) -> None:
-    if authorization != f"Bearer {settings.API_KEY}":
+
+async def require_auth(credentials: HTTPAuthorizationCredentials = Depends(_bearer)) -> None:
+    if credentials.credentials != settings.API_KEY:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 

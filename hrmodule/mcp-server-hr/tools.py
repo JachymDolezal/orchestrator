@@ -13,6 +13,16 @@ from typing import Optional
 
 import httpx
 
+
+def _parse_date(value: str) -> date:
+    """Parse a date string in ISO (YYYY-MM-DD) or European (DD.MM.YYYY) format."""
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Unrecognised date format: '{value}'. Use YYYY-MM-DD or DD.MM.YYYY.")
+
 from database import get_pool
 
 
@@ -504,7 +514,7 @@ async def update_employee(name: str, field: str, value: str) -> str:
     if field in DATE_FIELDS_EMP:
         if value and value != "null":
             try:
-                parsed_value = date.fromisoformat(value)
+                parsed_value = _parse_date(value)
             except ValueError:
                 return _j({"error": f"Invalid date format '{value}'", "suggestion": "Use YYYY-MM-DD"})
         else:
@@ -546,7 +556,7 @@ async def create_employee(
     """
     pool = get_pool()
     emp_id = str(uuid.uuid4())
-    parsed_hire = date.fromisoformat(hire_date) if hire_date else None
+    parsed_hire = _parse_date(hire_date) if hire_date else None
 
     await pool.execute(
         "INSERT INTO employees (employee_id, first_name, last_name, email_work, email_personal, "
@@ -585,8 +595,8 @@ async def create_contract(
         return _j({"error": "Missing 'employer' parameter", "suggestion": "Check the original contract for the employer name."})
 
     contract_id = str(uuid.uuid4())
-    parsed_from = date.fromisoformat(valid_from) if valid_from else None
-    parsed_to = date.fromisoformat(valid_to) if valid_to else None
+    parsed_from = _parse_date(valid_from) if valid_from else None
+    parsed_to = _parse_date(valid_to) if valid_to else None
 
     await pool.execute(
         "INSERT INTO contracts (contract_id, employee_id, contract_type, employer, hourly_rate, monthly_rate, "
@@ -646,7 +656,7 @@ async def update_contract(
 
     parsed_value: object = value
     if field in CONTRACT_DATE_FIELDS:
-        parsed_value = date.fromisoformat(value) if value and value != "null" else None
+        parsed_value = _parse_date(value) if value and value != "null" else None
     elif field in ("hourly_rate", "monthly_rate", "weekly_hours"):
         parsed_value = float(value) if value else None
     elif field in ("notice_period_days", "non_compete_months"):
@@ -718,14 +728,14 @@ async def undo_change(audit_id: str) -> str:
 
     if log["entity_type"] == "employee":
         if log["field"] in DATE_FIELDS_EMP:
-            old_val = date.fromisoformat(log["old_value"]) if log["old_value"] else None
+            old_val = _parse_date(log["old_value"]) if log["old_value"] else None
         await pool.execute(
             f"UPDATE employees SET {log['field']} = $1 WHERE employee_id = $2",
             old_val, log["entity_id"],
         )
     elif log["entity_type"] == "contract":
         if log["field"] in CONTRACT_DATE_FIELDS:
-            old_val = date.fromisoformat(log["old_value"]) if log["old_value"] else None
+            old_val = _parse_date(log["old_value"]) if log["old_value"] else None
         elif log["field"] in ("hourly_rate", "monthly_rate", "weekly_hours"):
             old_val = float(log["old_value"]) if log["old_value"] else None
         elif log["field"] == "notice_period_days":

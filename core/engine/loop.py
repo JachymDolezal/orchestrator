@@ -2,8 +2,12 @@
 
 import asyncio
 import json
+import logging
+import os
 
 from core.engine import meta_tools
+
+log = logging.getLogger(__name__)
 from core.engine.llm import stream_llm
 from core.engine.tools import handle_tool
 from core.mcp import client as mcp_client
@@ -21,10 +25,12 @@ from models.events import (
     SessionCancelledPayload,
     SessionCompletedEvent,
     SessionCompletedPayload,
+    SessionContextLimitEvent,
+    SessionContextLimitPayload,
 )
 from models.messages import ModelMessage, Role
 
-MAX_ITERATIONS = 10
+MAX_ITERATIONS = int(os.environ.get("MAX_ITERATIONS", "25"))
 
 
 async def run(session: Session, user_message: str, store) -> None:
@@ -46,12 +52,16 @@ async def resume(session: Session, store) -> None:
 
 async def _loop(session: Session, store) -> None:
     """Core LLM loop shared by run() and resume()."""
+    sid = session.session_id
     try:
         tools, risk_map = await mcp_client.list_tools(session.mcp_servers)
         all_tools = meta_tools.META_TOOL_SCHEMAS + tools
+        log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
-        for _ in range(MAX_ITERATIONS):
+        for iteration in range(MAX_ITERATIONS):
+            log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
             text_buffer, tool_call_list, finish_reason = await stream_llm(session, all_tools)
+            log.info("[%s] LLM done — finish_reason=%s tool_calls=%d", sid, finish_reason, len(tool_call_list))
 
             if finish_reason == "tool_calls" and tool_call_list:
                 for tool_call_buffer in tool_call_list:
@@ -60,15 +70,18 @@ async def _loop(session: Session, store) -> None:
                     tool_args = json.loads(tool_call_buffer.get("arguments") or "{}")
 
                     if tool_name in meta_tools.META_TOOL_NAMES:
+                        log.info("[%s] meta-tool %s", sid, tool_name)
                         stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args)
                         if stop:
-                            # ask_user — persist state and wait for next message
+                            log.info("[%s] awaiting_input (ask_user)", sid)
                             await store.set_state(session.session_id, "awaiting_input")
                             return
                     else:
+                        log.info("[%s] tool %s — dispatching", sid, tool_name)
                         is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
 
                         if is_error:
+                            log.warning("[%s] tool %s failed — budget remaining: %d", sid, tool_name, session.failure_budget - 1)
                             if session.plan:
                                 failed_step = session.plan.fail_current()
                                 if failed_step:
@@ -79,15 +92,18 @@ async def _loop(session: Session, store) -> None:
                                     )))
                             session.failure_budget -= 1
                             if session.failure_budget <= 0:
+                                log.warning("[%s] failure budget exhausted — requesting summary", sid)
                                 await _exhaust_budget(session, store)
                                 return
 
                         if session.cancel_requested:
+                            log.info("[%s] cancel requested — stopping", sid)
                             await _cancel(session, store)
                             return
 
             else:
                 # LLM produced text — normal completion
+                log.info("[%s] completed — text response, no tool calls", sid)
                 if text_buffer:
                     final_msg = ModelMessage(role=Role.assistant, content=text_buffer)
                     session.messages.append(final_msg)
@@ -99,18 +115,18 @@ async def _loop(session: Session, store) -> None:
                 await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                 return
 
-        # Max iterations reached — treat as normal completion
+        log.warning("[%s] max iterations (%d) reached", sid, MAX_ITERATIONS)
         if session.plan:
             session.plan.complete()
         await store.set_state(session.session_id, "completed")
         session.set_state("completed")
-        await session.emit(
-            SessionCompletedEvent(data=SessionCompletedPayload(message="Max iterations reached."))
-        )
+        await session.emit(SessionContextLimitEvent(data=SessionContextLimitPayload()))
+        await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
 
     except asyncio.CancelledError:
         raise
     except Exception as e:
+        log.exception("[%s] unhandled exception in loop: %s", sid, e)
         session.set_state("error")
         await store.set_state(session.session_id, "error")
         await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))

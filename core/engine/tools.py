@@ -4,12 +4,15 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 
 import httpx
 
 from config import Settings
+
+log = logging.getLogger(__name__)
 from core.mcp import client as mcp_client
 from core.session import Session
 from models.events import (
@@ -55,6 +58,9 @@ async def handle_tool(
     session.messages.append(assistant_msg)
     await store.add_message(session.session_id, assistant_msg)
 
+    sid = session.session_id
+    log.info("[%s] tool=%s risk=%s args=%s", sid, tool_name, risk, json.dumps(tool_args)[:200])
+
     await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
@@ -62,14 +68,20 @@ async def handle_tool(
     if risk == "low":
         try:
             result = await mcp_client.call_tool(tool_name, tool_args, mcp_urls)
+            log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
             is_error = False
         except Exception as e:
+            log.warning("[%s] tool=%s FAILED: %s", sid, tool_name, e)
             result = f"Tool '{tool_name}' failed: {e}"
             is_error = True
     elif risk == "medium":
+        log.info("[%s] tool=%s PAUSED — waiting for user confirmation", sid, tool_name)
         result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, mcp_urls)
+        log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
     else:  # high
+        log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
         result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
+        log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
 
     await _record_tool_result(session, call_id, tool_name, result, store)
     return is_error

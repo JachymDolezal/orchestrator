@@ -1,8 +1,12 @@
 """LLM streaming wrapper — one turn of the agentic loop."""
 
+import logging
+
 import litellm
 
 from config import Settings
+
+log = logging.getLogger(__name__)
 from core.session import Session
 from models.events import TextDeltaEvent, TextDeltaPayload
 from models.messages import ModelMessage
@@ -30,8 +34,12 @@ async def stream_llm(
         messages.append({"role": "system", "content": session.system_prompt})
     messages += [m.to_llm_dict() for m in session.messages]
 
+    model = session.model or settings.LITELLM_MODEL
+    log.info("[%s] LLM request — model=%s messages=%d tools=%d",
+             session.session_id, model, len(messages), len(tools))
+
     kwargs: dict = dict(
-        model=session.model or settings.LITELLM_MODEL,
+        model=model,
         api_key=settings.LITELLM_API_KEY,
         messages=messages,
         tools=tools or None,
