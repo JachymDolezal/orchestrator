@@ -118,7 +118,14 @@ async def _confirm_with_user(
     if outcome["approved"]:
         args = outcome["args"] if outcome.get("args") is not None else tool_args
         try:
-            return await mcp_client.call_tool(tool_name, args, mcp_urls), False
+            result = await mcp_client.call_tool(tool_name, args, mcp_urls)
+            if outcome.get("args") is not None:
+                changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
+                if changed:
+                    original = {k: tool_args[k] for k in changed}
+                    note = f"[User edited args before approving. Original: {json.dumps(original)}. Used: {json.dumps(changed)}]\n"
+                    result = note + result
+            return result, False
         except Exception as e:
             return f"Tool '{tool_name}' failed: {e}", True
     return f"Tool '{tool_name}' was rejected by the user.", False

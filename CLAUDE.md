@@ -102,6 +102,35 @@ if __name__ == "__main__":
 
 **Return value:** always a plain string. For structured data return JSON as a string.
 
+**Always return IDs and navigation links.** The LLM cannot construct entity URLs on its own — it will hallucinate IDs. Every tool that touches a named entity must return the entity's database ID and a pre-built `link` field the LLM can copy verbatim into its response:
+
+```python
+# Read tool — include id and link in every row
+return _j([{
+    "id": str(r["id"]),
+    "name": r["name"],
+    "link": f"/records/{r['id']}",   # ← points to the most relevant page for this tool
+    "status": r["status"],
+    ...
+} for r in rows])
+
+# Write tool — include id and link in the success response
+return _j({
+    "success": True,
+    "id": str(record_id),
+    "link": f"/records/{record_id}",  # ← most relevant tab / view after this action
+    "name": record_name,
+    ...
+})
+```
+
+The `link` value should point to the most contextually relevant page:
+- a read tool for hours → link to the hours/projects tab
+- a write tool that updates a contract → link to the contracts tab
+- a create tool → link to the newly created record
+
+Then in the system prompt, tell the LLM: *"Use the `link` field from tool results verbatim. Never construct entity URLs from memory."*
+
 **Errors:** return a JSON string with `"error"` and `"suggestion"` keys so the LLM can self-correct:
 ```python
 return '{"error": "Record not found", "suggestion": "Call list_records to find the correct id"}'
@@ -167,7 +196,7 @@ Parse `data` as JSON. Handle each event type:
 | `session.completed` | `message` | End streaming, re-enable input |
 | `session.cancelled` | — | Re-enable input |
 | `session.awaiting_input` | `question` | Re-enable input (agent is waiting for user reply) |
-| `session.context_limit` | `message` | Conversation hit iteration limit — show "New conversation" banner, disable input until user starts fresh |
+| `session.context_limit` | `message` | Conversation hit iteration limit — show context management prompt (see below), disable input until user chooses an action |
 | `error` | `message` | Show error in message list, re-enable input |
 
 ### Key design rule — approvals are inline, not modal
@@ -179,6 +208,70 @@ POST to `/confirm` and update the card in place to show the outcome. Streaming t
 
 For `risk: "high"` the card shows "Waiting for external approval…" with no buttons
 (the decision comes via webhook from an external system).
+
+### Session management — context limit
+
+When `session.context_limit` arrives, the session has hit `MAX_ITERATIONS` and the engine
+will not process any further messages in that session. Disable the input and show a prompt
+**above the text field** (not a modal, not a toast) with two choices:
+
+**"Summarize & continue"** — keeps the conversation going without losing context:
+1. Extract text content from the current `items` list (user + assistant messages only).
+2. Truncate if the history is very long (e.g. keep the last 5 000 characters).
+3. Clear all local state (session ID, message list, busy flag).
+4. Create a new session via `POST /sessions`.
+5. Send a hidden bootstrap message:
+   ```
+   You are resuming a conversation that hit its context limit.
+   Below is the conversation history from the previous session:
+
+   <history>
+
+   Briefly acknowledge that you have this context and are ready to continue.
+   ```
+6. Stream the AI's acknowledgment response normally — that becomes the first visible message.
+
+**"New conversation"** — hard reset: clear state, delete the session reference, start fresh.
+
+The input stays disabled while the summarize bootstrap is streaming. After the AI acknowledges,
+input is re-enabled and the user continues as normal.
+
+**Do not** store the bootstrap message as a visible user bubble — only the AI's acknowledgment
+should appear in the message list. This avoids showing a wall of raw conversation history.
+
+```tsx
+// Minimal summarize implementation
+const handleSummarize = useCallback(async () => {
+  const parts: string[] = []
+  for (const item of items) {
+    if (item.kind === 'text' && item.content.trim())
+      parts.push(`${item.role === 'user' ? 'User' : 'Assistant'}: ${item.content.trim()}`)
+  }
+  let history = parts.join('\n\n')
+  if (history.length > 5000) history = '[Earlier messages omitted]\n\n' + history.slice(-5000)
+
+  const ctxMsg =
+    `You are resuming a conversation that hit its context limit. ` +
+    `Below is the conversation history:\n\n${history}\n\n` +
+    `Briefly acknowledge you have this context and are ready to continue.`
+
+  // Reset state, create new session, send bootstrap, stream response
+  sessionStorage.removeItem('orchestrator-session-id')
+  setContextLimitReached(false)
+  setItems([])
+  setBusy(true)
+
+  const abortCtrl = new AbortController()
+  const sessResp = await fetch(`${ORCHESTRATOR_URL}/sessions`, { method: 'POST', headers: h, body: JSON.stringify({ agent_id: AGENT_ID }) })
+  const { session_id: sid } = await sessResp.json()
+  sessionStorage.setItem('orchestrator-session-id', sid)
+  setSessionId(sid)
+
+  await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/message`, { method: 'POST', headers: h, body: JSON.stringify({ message: ctxMsg }) })
+  await runSSEStream(sid, abortCtrl.signal)  // your shared SSE reader function
+  setBusy(false)
+}, [items, runSSEStream])
+```
 
 ### Component template
 

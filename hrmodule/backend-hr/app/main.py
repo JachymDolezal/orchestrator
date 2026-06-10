@@ -58,8 +58,11 @@ async def _seed_onboarding_template():
 @app.on_event("startup")
 async def startup():
     await init_db()
-    await minio_client.ensure_bucket()
-    await _preseed_gallery()
+    try:
+        await minio_client.ensure_bucket()
+        await _preseed_gallery()
+    except Exception as e:
+        logger.warning("MinIO unavailable at startup — gallery features disabled: %s", e)
     await seed_hr_data()
     await _seed_onboarding_template()
 

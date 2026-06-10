@@ -60,7 +60,12 @@ function InlineFormatted({ text, navigate }: { text: string; navigate?: (p: stri
     } else if (first === codeMatch) {
       parts.push(<code key={key++} style={{ background: 'var(--surface)', padding: '1px 4px', borderRadius: 3, fontSize: 12 }}>{first[1]}</code>)
     } else if (first === linkMatch) {
-      const href = linkMatch![2]
+      const rawHref = linkMatch![2]
+      // Strip any hallucinated domain the LLM may have prepended (e.g. https://workforcehub.com/hr/…)
+      // then fix bare relative paths missing the leading slash.
+      let href = rawHref
+      try { href = new URL(rawHref).pathname } catch { /* already a path */ }
+      if (href.match(/^hr\//)) href = '/' + href
       if (href.startsWith('/') && navigate) {
         parts.push(<a key={key++} href={href} onClick={e => { e.preventDefault(); navigate(href) }} style={{ color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer' }}>{linkMatch![1]}</a>)
       } else {
@@ -79,7 +84,7 @@ function renderMarkdown(text: string, navigate?: (p: string) => void): React.Rea
 
   while (i < lines.length) {
     const line = lines[i]
-    if (line.includes('|') && i + 1 < lines.length && lines[i + 1].match(/^\|?[\s-|]+\|?$/)) {
+    if (line.includes('|') && i + 1 < lines.length && lines[i + 1].match(/^\|?[\s\-:|]+\|?$/)) {
       const headers = line.split('|').map(s => s.trim()).filter(Boolean)
       i += 2
       const rows: string[][] = []
@@ -161,13 +166,39 @@ function ApprovalCard({
   onConfirm,
 }: {
   item: ApprovalMessage
-  onConfirm: (requestId: string, approved: boolean) => void
+  onConfirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => void
 }) {
+  const [editMode, setEditMode] = useState(false)
+  const [editedArgs, setEditedArgs] = useState<Record<string, string>>({})
+
   const riskColor = item.risk === 'high' ? 'var(--error, #e53e3e)' : 'var(--h-orange, #e07b39)'
   const riskLabel = item.risk === 'high' ? 'High risk' : 'Needs approval'
   const toolLabel = TOOL_LABELS[item.tool] ?? item.tool.replace(/_/g, ' ')
 
   const args = Object.entries(item.args).filter(([, v]) => v !== null && v !== undefined && v !== '')
+
+  function startEdit() {
+    const initial: Record<string, string> = {}
+    for (const [k, v] of args) initial[k] = String(v)
+    setEditedArgs(initial)
+    setEditMode(true)
+  }
+
+  function approveWithEdits() {
+    const converted: Record<string, unknown> = { ...item.args }
+    for (const [k, v] of Object.entries(editedArgs)) {
+      const orig = item.args[k]
+      if (typeof orig === 'number') {
+        const n = Number(v)
+        converted[k] = isNaN(n) ? v : n
+      } else if (typeof orig === 'boolean') {
+        converted[k] = v === 'true'
+      } else {
+        converted[k] = v
+      }
+    }
+    onConfirm(item.request_id, true, converted)
+  }
 
   return (
     <div style={{
@@ -184,23 +215,40 @@ function ApprovalCard({
         <span style={{ fontWeight: 600 }}>{toolLabel}</span>
       </div>
 
-      {/* Args as field/value rows */}
+      {/* Args — static rows or editable inputs */}
       {args.length > 0 && (
-        <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
           {args.map(([key, val]) => (
-            <div key={key} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-              <span style={{ color: 'var(--text-muted)', minWidth: 130, fontSize: 12 }}>{fieldLabel(key)}</span>
-              <span style={{ fontWeight: 500 }}>{fieldValue(key, val)}</span>
+            <div key={key} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span style={{ color: 'var(--text-muted)', minWidth: 130, fontSize: 12, flexShrink: 0 }}>{fieldLabel(key)}</span>
+              {editMode ? (
+                <input
+                  type={typeof val === 'number' ? 'number' : 'text'}
+                  className="hr-input"
+                  style={{ padding: '2px 6px', fontSize: 13, width: 200 }}
+                  value={editedArgs[key] ?? String(val)}
+                  onChange={e => setEditedArgs(prev => ({ ...prev, [key]: e.target.value }))}
+                />
+              ) : (
+                <span style={{ fontWeight: 500 }}>{fieldValue(key, val)}</span>
+              )}
             </div>
           ))}
         </div>
       )}
 
       {/* Actions / status */}
-      {item.state === 'pending' && (
-        <div style={{ display: 'flex', gap: 8 }}>
+      {item.state === 'pending' && !editMode && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button className="hr-btn hr-btn-primary" style={{ fontSize: 12, padding: '4px 14px' }} onClick={() => onConfirm(item.request_id, true)}>Approve</button>
           <button className="hr-btn" style={{ fontSize: 12, padding: '4px 14px' }} onClick={() => onConfirm(item.request_id, false)}>Reject</button>
+          <button className="hr-btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={startEdit}>Edit</button>
+        </div>
+      )}
+      {item.state === 'pending' && editMode && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button className="hr-btn hr-btn-primary" style={{ fontSize: 12, padding: '4px 14px' }} onClick={approveWithEdits}>Approve with changes</button>
+          <button className="hr-btn" style={{ fontSize: 12, padding: '4px 10px' }} onClick={() => setEditMode(false)}>Cancel</button>
         </div>
       )}
       {item.state === 'approved' && (
@@ -289,6 +337,84 @@ export default function AiChatPage() {
     return sid
   }, [sessionId])
 
+  // Shared SSE reader — called by both handleSend and handleSummarize.
+  const runSSEStream = useCallback(async (sid: string, signal: AbortSignal) => {
+    const streamResp = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/stream`, {
+      headers: { Authorization: `Bearer ${API_KEY}` },
+      signal,
+    })
+    if (!streamResp.ok || !streamResp.body) throw new Error(`Stream failed: ${streamResp.status}`)
+
+    const reader = streamResp.body.getReader()
+    const dec = new TextDecoder()
+    let buf = '', eventType = '', eventData = ''
+
+    outer: while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+
+      for (const line of lines) {
+        if (line.startsWith('event: '))     eventType = line.slice(7).trim()
+        else if (line.startsWith('data: ')) eventData = line.slice(6).trim()
+        else if (line === '' && eventType) {
+          const type = eventType; const raw = eventData
+          eventType = ''; eventData = ''
+          const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+
+          if (type === 'text_delta') {
+            const text = (data.text as string) ?? ''
+            setItems(prev => {
+              const last = prev[prev.length - 1]
+              if (last?.kind === 'text' && last.role === 'assistant' && last.streaming)
+                return [...prev.slice(0, -1), { ...last, content: last.content + text }]
+              return [...prev, { kind: 'text', role: 'assistant', content: text, streaming: true }]
+            })
+          } else if (type === 'tool_call.started') {
+            setItems(prev => [...prev, { kind: 'tool_call', call_id: data.call_id as string, tool: data.tool as string, args: (data.args as Record<string, unknown>) ?? {}, done: false }])
+          } else if (type === 'tool_call.result') {
+            setItems(prev => prev.map(item =>
+              item.kind === 'tool_call' && item.call_id === data.call_id
+                ? { ...item, result: typeof data.result === 'string' ? data.result : JSON.stringify(data.result), done: true }
+                : item
+            ))
+          } else if (type === 'approval_request.created') {
+            setItems(prev => [...prev, {
+              kind: 'approval',
+              request_id: data.request_id as string,
+              tool: data.tool as string,
+              args: (data.args as Record<string, unknown>) ?? {},
+              risk: (data.risk as string) ?? 'medium',
+              approver_role: (data.approver_role as string) ?? '',
+              state: data.risk === 'high' ? 'waiting_external' : 'pending',
+            } as ApprovalMessage])
+          } else if (type === 'approval_request.resolved') {
+            setItems(prev => prev.map(item =>
+              item.kind === 'approval' && item.request_id === data.request_id
+                ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
+                : item
+            ))
+          } else if (type === 'session.context_limit') {
+            setContextLimitReached(true)
+          } else if (type === 'session.completed' || type === 'session.cancelled') {
+            setItems(prev => prev.map(item =>
+              item.kind === 'text' && item.role === 'assistant' && (item as TextMessage).streaming
+                ? { ...item, streaming: false } : item
+            ))
+            break outer
+          } else if (type === 'session.awaiting_input') {
+            break outer
+          } else if (type === 'error') {
+            setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Error: ${(data.message as string) ?? 'unknown'}`, streaming: false }])
+            break outer
+          }
+        }
+      }
+    }
+  }, [])
+
   // Mirrors chat.py: POST message first, then open stream and read until session.completed.
   // A fresh stream is opened for each message — the server closes it via session.completed.
   const handleSend = useCallback(async (text?: string) => {
@@ -314,81 +440,7 @@ export default function AiChatPage() {
       if (!postResp.ok) throw new Error(`Send failed: ${postResp.status}`)
 
       // 2. Open stream — engine hasn't emitted events yet so nothing is missed
-      const streamResp = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/stream`, {
-        headers: { Authorization: `Bearer ${API_KEY}` },
-        signal: abortCtrl.signal,
-      })
-      if (!streamResp.ok || !streamResp.body) throw new Error(`Stream failed: ${streamResp.status}`)
-
-      const reader = streamResp.body.getReader()
-      const dec = new TextDecoder()
-      let buf = '', eventType = '', eventData = ''
-
-      outer: while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buf += dec.decode(value, { stream: true })
-        const lines = buf.split('\n')
-        buf = lines.pop() ?? ''
-
-        for (const line of lines) {
-          if (line.startsWith('event: '))     eventType = line.slice(7).trim()
-          else if (line.startsWith('data: ')) eventData = line.slice(6).trim()
-          else if (line === '' && eventType) {
-            const type = eventType; const raw = eventData
-            eventType = ''; eventData = ''
-
-            const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-
-            if (type === 'text_delta') {
-              const text = (data.text as string) ?? ''
-              setItems(prev => {
-                const last = prev[prev.length - 1]
-                if (last?.kind === 'text' && last.role === 'assistant' && last.streaming)
-                  return [...prev.slice(0, -1), { ...last, content: last.content + text }]
-                return [...prev, { kind: 'text', role: 'assistant', content: text, streaming: true }]
-              })
-            } else if (type === 'tool_call.started') {
-              setItems(prev => [...prev, { kind: 'tool_call', call_id: data.call_id as string, tool: data.tool as string, args: (data.args as Record<string, unknown>) ?? {}, done: false }])
-            } else if (type === 'tool_call.result') {
-              setItems(prev => prev.map(item =>
-                item.kind === 'tool_call' && item.call_id === data.call_id
-                  ? { ...item, result: typeof data.result === 'string' ? data.result : JSON.stringify(data.result), done: true }
-                  : item
-              ))
-            } else if (type === 'approval_request.created') {
-              setItems(prev => [...prev, {
-                kind: 'approval',
-                request_id: data.request_id as string,
-                tool: data.tool as string,
-                args: (data.args as Record<string, unknown>) ?? {},
-                risk: (data.risk as string) ?? 'medium',
-                approver_role: (data.approver_role as string) ?? '',
-                state: data.risk === 'high' ? 'waiting_external' : 'pending',
-              } as ApprovalMessage])
-            } else if (type === 'approval_request.resolved') {
-              setItems(prev => prev.map(item =>
-                item.kind === 'approval' && item.request_id === data.request_id
-                  ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
-                  : item
-              ))
-            } else if (type === 'session.context_limit') {
-              setContextLimitReached(true)
-            } else if (type === 'session.completed' || type === 'session.cancelled') {
-              setItems(prev => prev.map(item =>
-                item.kind === 'text' && item.role === 'assistant' && (item as TextMessage).streaming
-                  ? { ...item, streaming: false } : item
-              ))
-              break outer  // stream done — next message opens a fresh one
-            } else if (type === 'session.awaiting_input') {
-              break outer  // agent asked a question; user types reply
-            } else if (type === 'error') {
-              setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Error: ${(data.message as string) ?? 'unknown'}`, streaming: false }])
-              break outer
-            }
-          }
-        }
-      }
+      await runSSEStream(sid, abortCtrl.signal)
     } catch (err: unknown) {
       if ((err as Error)?.name !== 'AbortError') {
         setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Error: ${(err as Error).message}`, streaming: false }])
@@ -398,21 +450,56 @@ export default function AiChatPage() {
       esRef.current = null
       inputRef.current?.focus()
     }
-  }, [input, busy, ensureSession])
+  }, [input, busy, ensureSession, runSSEStream])
 
-  const handleConfirm = useCallback(async (requestId: string, approved: boolean) => {
+  const handleConfirm = useCallback(async (requestId: string, approved: boolean, args?: Record<string, unknown>) => {
     if (!sessionId) return
+
+    // Optimistic update — will be reverted on failure
     setItems(prev => prev.map(item =>
       item.kind === 'approval' && item.request_id === requestId
         ? { ...item, state: approved ? 'approved' : 'rejected' }
         : item
     ))
-    await fetch(`${ORCHESTRATOR_URL}/chat/${sessionId}/confirm`, {
+
+    const resp = await fetch(`${ORCHESTRATOR_URL}/chat/${sessionId}/confirm`, {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({ approved, request_id: requestId }),
+      body: JSON.stringify({ approved, args: args ?? null }),
     })
-  }, [sessionId])
+
+    if (!resp.ok) {
+      // Revert optimistic update and show the error
+      setItems(prev => prev.map(item =>
+        item.kind === 'approval' && item.request_id === requestId
+          ? { ...item, state: 'pending' }
+          : item
+      ))
+      const body = await resp.json().catch(() => null)
+      setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Approval failed (${resp.status}): ${(body as any)?.detail ?? 'unknown error'}`, streaming: false }])
+      return
+    }
+
+    // If the SSE stream closed while we were waiting for approval (e.g. network
+    // hiccup, browser reconnect), the orchestrator will still run the tool and
+    // emit the result — but nobody is listening. Reconnect so we receive those events.
+    if (!esRef.current) {
+      const abortCtrl = new AbortController()
+      esRef.current = abortCtrl as unknown as EventSource
+      setBusy(true)
+      runSSEStream(sessionId, abortCtrl.signal)
+        .catch(err => {
+          if ((err as Error)?.name !== 'AbortError') {
+            setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Error: ${(err as Error).message}`, streaming: false }])
+          }
+        })
+        .finally(() => {
+          setBusy(false)
+          esRef.current = null
+          inputRef.current?.focus()
+        })
+    }
+  }, [sessionId, runSSEStream])
 
   const handleCancel = useCallback(async () => {
     if (!sessionId || !busy) return
@@ -429,6 +516,66 @@ export default function AiChatPage() {
     setBusy(false)
     setContextLimitReached(false)
   }
+
+  // Summarize the current conversation and inject it as context into a fresh session.
+  const handleSummarize = useCallback(async () => {
+    // Build a plain-text transcript of text messages only (skip tool badges / approval cards).
+    const parts: string[] = []
+    for (const item of items) {
+      if (item.kind === 'text' && item.content.trim()) {
+        parts.push(`${item.role === 'user' ? 'User' : 'Assistant'}: ${item.content.trim()}`)
+      }
+    }
+    let history = parts.join('\n\n')
+    // Trim very long histories so we don't blow up the new session's context.
+    if (history.length > 5000) {
+      history = '[Earlier messages omitted]\n\n' + history.slice(-5000)
+    }
+
+    const ctxMsg =
+      `You are resuming a conversation that hit its context limit. ` +
+      `Below is the conversation history from the previous session:\n\n${history}\n\n` +
+      `Briefly acknowledge that you have this context and are ready to continue.`
+
+    // Reset current session state.
+    ;(esRef.current as unknown as AbortController)?.abort()
+    esRef.current = null
+    sessionStorage.removeItem('orchestrator-session-id')
+    setContextLimitReached(false)
+    setItems([])
+    setBusy(true)
+
+    const abortCtrl = new AbortController()
+    esRef.current = abortCtrl as unknown as EventSource
+
+    try {
+      // Create a fresh session directly (can't use ensureSession — sessionId is being reset).
+      const body: Record<string, string> = {}
+      if (AGENT_ID) body.agent_id = AGENT_ID
+      const sessResp = await fetch(`${ORCHESTRATOR_URL}/sessions`, {
+        method: 'POST', headers: headers(), body: JSON.stringify(body),
+      })
+      if (!sessResp.ok) throw new Error(`Session creation failed: ${sessResp.status}`)
+      const { session_id: sid } = await sessResp.json() as { session_id: string }
+      sessionStorage.setItem('orchestrator-session-id', sid)
+      setSessionId(sid)
+
+      const postResp = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/message`, {
+        method: 'POST', headers: headers(), body: JSON.stringify({ message: ctxMsg }),
+      })
+      if (!postResp.ok) throw new Error(`Send failed: ${postResp.status}`)
+
+      await runSSEStream(sid, abortCtrl.signal)
+    } catch (err: unknown) {
+      if ((err as Error)?.name !== 'AbortError') {
+        setItems(prev => [...prev, { kind: 'text', role: 'assistant', content: `Error: ${(err as Error).message}`, streaming: false }])
+      }
+    } finally {
+      setBusy(false)
+      esRef.current = null
+      inputRef.current?.focus()
+    }
+  }, [items, runSSEStream])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
@@ -523,24 +670,26 @@ export default function AiChatPage() {
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Context limit banner */}
+      {/* Context limit prompt — shown above the input when the session hits MAX_ITERATIONS */}
       {contextLimitReached && (
         <div style={{
           flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: '10px 14px',
+          padding: '12px 14px',
           background: 'var(--surface2)',
           borderTop: '1px solid var(--border)',
           fontSize: 13,
-          color: 'var(--text-muted)',
         }}>
-          <span>This conversation has reached its limit. Start a new chat to continue.</span>
-          <button className="hr-btn hr-btn-primary" style={{ fontSize: 12, whiteSpace: 'nowrap' }} onClick={handleClear}>
-            New conversation
-          </button>
+          <div style={{ color: 'var(--text-muted)', marginBottom: 10 }}>
+            Conversation limit reached. How would you like to continue?
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="hr-btn hr-btn-primary" style={{ fontSize: 12 }} onClick={handleSummarize}>
+              Summarize &amp; continue
+            </button>
+            <button className="hr-btn" style={{ fontSize: 12 }} onClick={handleClear}>
+              New conversation
+            </button>
+          </div>
         </div>
       )}
 

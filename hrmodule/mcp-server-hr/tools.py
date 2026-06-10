@@ -75,12 +75,14 @@ async def list_employees(
         conds.append(f"department ILIKE ${len(args)}")
     args.append(limit)
     rows = await pool.fetch(
-        f"SELECT first_name, last_name, status, department, position, email_work, email_personal "
+        f"SELECT employee_id, first_name, last_name, status, department, position, email_work, email_personal "
         f"FROM employees WHERE {' AND '.join(conds)} LIMIT ${len(args)}",
         *args,
     )
     return _j([{
+        "employee_id": str(r["employee_id"]),
         "name": f"{r['first_name']} {r['last_name']}",
+        "link": f"/hr/employee/{r['employee_id']}",
         "status": r["status"],
         "department": r["department"],
         "position": r["position"],
@@ -108,7 +110,9 @@ async def get_employee_detail(name: str) -> str:
         emp_id,
     )
     return _j({
+        "employee_id": str(emp_id),
         "name": full_name,
+        "link": f"/hr/employee/{emp_id}",
         "status": row["status"],
         "department": row["department"],
         "position": row["position"],
@@ -173,7 +177,9 @@ async def get_employee_hours(name: str, year: Optional[int] = None, month: Optio
         total += float(r["total_hours"])
 
     return _j({
+        "employee_id": str(emp_id),
         "employee": full_name,
+        "link": f"/hr/employee/{emp_id}?tab=projekty",
         "months": {m: {p: round(h, 2) for p, h in projects.items()} for m, projects in sorted(monthly.items())},
         "total_hours": round(total, 2),
     })
@@ -288,14 +294,16 @@ async def get_payroll_summary(name: Optional[str] = None, year: Optional[int] = 
         conds.append(f"(e.first_name || ' ' || e.last_name) ILIKE ${len(args)}")
 
     rows = await pool.fetch(
-        f"SELECT e.first_name, e.last_name, pr.period_year, pr.period_month, "
+        f"SELECT e.employee_id, e.first_name, e.last_name, pr.period_year, pr.period_month, "
         f"pr.company, pr.contract_type, pr.gross_salary, pr.net_salary, pr.tax_deducted "
         f"FROM payroll_records pr JOIN employees e ON e.employee_id = pr.employee_id "
         f"WHERE {' AND '.join(conds)} LIMIT 100",
         *args,
     )
     return _j([{
+        "employee_id": str(r["employee_id"]),
         "employee": f"{r['first_name']} {r['last_name']}",
+        "link": f"/hr/employee/{r['employee_id']}?tab=mzdy",
         "period": f"{r['period_year']}-{r['period_month']:02d}",
         "company": r["company"],
         "contract_type": r["contract_type"],
@@ -320,14 +328,16 @@ async def get_contracts(name: Optional[str] = None, active_only: bool = True) ->
         conds.append("(c.valid_to IS NULL OR c.valid_to >= CURRENT_DATE)")
 
     rows = await pool.fetch(
-        f"SELECT e.first_name, e.last_name, c.contract_id, c.contract_type, c.employer, "
+        f"SELECT e.employee_id, e.first_name, e.last_name, c.contract_id, c.contract_type, c.employer, "
         f"c.hourly_rate, c.monthly_rate, c.rate_currency, c.valid_from, c.valid_to "
         f"FROM contracts c JOIN employees e ON e.employee_id = c.employee_id "
         f"WHERE {' AND '.join(conds)}",
         *args,
     )
     return _j([{
+        "employee_id": str(r["employee_id"]),
         "employee": f"{r['first_name']} {r['last_name']}",
+        "link": f"/hr/employee/{r['employee_id']}?tab=smlouvy",
         "contract_id": str(r["contract_id"]),
         "type": r["contract_type"],
         "employer": r["employer"],
@@ -454,7 +464,7 @@ async def get_recent_changes(name: Optional[str] = None, limit: int = 10) -> str
     args.append(limit)
 
     rows = await pool.fetch(
-        f"SELECT id, entity_name, entity_type, action, field, old_value, new_value, undone, created_at "
+        f"SELECT id, entity_id, entity_name, entity_type, action, field, old_value, new_value, undone, created_at "
         f"FROM audit_log WHERE {' AND '.join(conds)} ORDER BY created_at DESC LIMIT ${len(args)}",
         *args,
     )
@@ -463,6 +473,7 @@ async def get_recent_changes(name: Optional[str] = None, limit: int = 10) -> str
 
     return _j([{
         "id": str(r["id"]),
+        "entity_id": r["entity_id"],
         "entity": r["entity_name"],
         "entity_type": r["entity_type"],
         "action": r["action"],
@@ -537,7 +548,7 @@ async def update_employee(name: str, field: str, value: str) -> str:
         str(parsed_value) if parsed_value is not None else None,
     )
 
-    return _j({"success": True, "employee": full_name, "field": field, "old_value": old_value, "new_value": parsed_value})
+    return _j({"success": True, "employee_id": str(emp_id), "employee": full_name, "link": f"/hr/employee/{emp_id}", "field": field, "old_value": old_value, "new_value": parsed_value})
 
 
 async def create_employee(
@@ -612,7 +623,7 @@ async def create_contract(
         str(uuid.uuid4()), contract_id, f"{full_name} — {contract_type} {employer}", f"{contract_type} {employer}",
     )
 
-    return _j({"success": True, "contract_id": contract_id, "employee": full_name, "type": contract_type, "employer": employer})
+    return _j({"success": True, "employee_id": str(emp_id), "contract_id": contract_id, "employee": full_name, "link": f"/hr/employee/{emp_id}?tab=smlouvy", "type": contract_type, "employer": employer})
 
 
 ALLOWED_CONTRACT_FIELDS = {
@@ -673,7 +684,7 @@ async def update_contract(
         str(parsed_value) if parsed_value is not None else None,
     )
 
-    return _j({"success": True, "employee": full_name, "contract": f"{contract_type} {employer}", "field": field, "old_value": old_value, "new_value": parsed_value})
+    return _j({"success": True, "employee_id": str(emp_id), "contract_id": str(contract_id), "employee": full_name, "link": f"/hr/employee/{emp_id}?tab=smlouvy", "contract": f"{contract_type} {employer}", "field": field, "old_value": old_value, "new_value": parsed_value})
 
 
 async def delete_contract(employee_name: str, contract_type: str, employer: str) -> str:
@@ -707,7 +718,7 @@ async def delete_contract(employee_name: str, contract_type: str, employer: str)
         f"{contract_type} {employer} rate={rate}",
     )
 
-    return _j({"success": True, "deleted": f"{contract_type} {employer}", "employee": full_name})
+    return _j({"success": True, "employee_id": str(emp_id), "employee": full_name, "link": f"/hr/employee/{emp_id}?tab=smlouvy", "deleted": f"{contract_type} {employer}"})
 
 
 async def undo_change(audit_id: str) -> str:
