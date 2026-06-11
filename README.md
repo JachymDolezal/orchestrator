@@ -235,3 +235,6 @@ orchestrator/
 - [ ] OAuth / Keycloak JWT auth with role-based approval routing
 - [ ] Planning loop with structured plan objects and `plan.*` SSE events
 - [ ] Session & agent management UI
+- [ ] **Conversation logging** — persist full interaction traces (user messages, assistant turns, tool calls + args + results, approval decisions, token counts, duration) to a `conversation_logs` table at session completion. Expose `GET /logs`, `GET /logs/{session_id}`, and `GET /logs/export` (NDJSON) for analysis and research use.
+- [ ] **Docs endpoint** — `GET /docs/integration` serving the integration guide (CLAUDE.md) as structured JSON/markdown so a Claude agent with only orchestrator API access can discover how to wire up a frontend. Also expose `GET /docs/system-prompt-guide`, `GET /docs/ui-components`.
+- [ ] **npm package serving** — serve the shared React integration kit (`ApprovalCard`, `ToolCallBadge`, SSE streaming hook, TypeScript event types) as a downloadable tarball at `GET /packages/orchestrator-ui-latest.tgz` so frontend apps can install it via URL without a private registry (`"@bitswan/orchestrator-ui": "http://orchestrator/packages/orchestrator-ui-latest.tgz"`).
