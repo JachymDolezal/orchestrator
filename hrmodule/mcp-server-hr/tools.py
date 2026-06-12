@@ -821,3 +821,42 @@ async def generate_contract_document(
             return _j({"error": f"Backend returned {resp.status_code}: {resp.text[:200]}"})
     except httpx.RequestError as e:
         return _j({"error": f"Cannot reach HR backend: {e}", "suggestion": f"Ensure HR backend is running at {hr_url}"})
+
+
+# ── WORKFLOW TOOLS ───────────────────────────────────────────────────────────
+
+async def list_workflows() -> str:
+    """Return all active workflow definitions: name and a one-line preview of instructions."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT name, body FROM workflows WHERE is_active = TRUE ORDER BY name"
+    )
+    if not rows:
+        return _j({
+            "workflows": [],
+            "message": "No workflows defined. Create step-by-step workflow instructions in Settings → Workflows.",
+        })
+    return _j([{
+        "name": r["name"],
+        "preview": (r["body"] or "")[:150].strip() + ("…" if len(r["body"] or "") > 150 else ""),
+    } for r in rows])
+
+
+async def get_workflow_instructions(name: str) -> str:
+    """Return the full step-by-step instructions for a named workflow (partial name match)."""
+    pool = get_pool()
+    rows = await pool.fetch(
+        "SELECT name, body FROM workflows WHERE is_active = TRUE AND name ILIKE $1 ORDER BY name LIMIT 1",
+        f"%{name}%",
+    )
+    if not rows:
+        available = await pool.fetch(
+            "SELECT name FROM workflows WHERE is_active = TRUE ORDER BY name"
+        )
+        return _j({
+            "error": f"Workflow '{name}' not found",
+            "available": [r["name"] for r in available],
+            "suggestion": "Call list_workflows to see all available workflows, then use the exact name.",
+        })
+    r = rows[0]
+    return _j({"name": r["name"], "instructions": r["body"]})

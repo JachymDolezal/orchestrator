@@ -47,7 +47,9 @@ async def list_sessions(store=Depends(get_store)):
             "session_id": s.session_id,
             "state": s.state,
             "created_at": s.created_at,
+            "updated_at": s.updated_at,
             "message_count": s.message_count,
+            "preview": s.preview,
         }
         for s in sessions
     ]

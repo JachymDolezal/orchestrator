@@ -149,6 +149,75 @@ python main.py
 # Orchestrator will connect to http://localhost:8001/mcp
 ```
 
+### Workflows (recommended)
+
+If the app has multi-step operations that should always execute in the same way (monthly reports, onboarding sequences, bulk contract renewals), add a `workflows` table to the app's database and expose two tools:
+
+```python
+@mcp.tool()
+async def list_workflows() -> str:
+    """List all active workflow definitions. Call this when the user requests a
+    multi-step operation to check whether a predefined procedure exists.
+
+    ::policy::{"risk": "low"}
+    """
+    rows = await pool.fetch(
+        "SELECT name, body FROM workflows WHERE is_active = TRUE ORDER BY name"
+    )
+    if not rows:
+        return '{"workflows": [], "message": "No workflows defined."}'
+    return json.dumps([{
+        "name": r["name"],
+        "preview": (r["body"] or "")[:150].strip(),
+    } for r in rows])
+
+
+@mcp.tool()
+async def get_workflow_instructions(name: str) -> str:
+    """Get full step-by-step instructions for a named workflow (partial match).
+    Execute the steps in order. Ask the user for missing info before starting.
+
+    ::policy::{"risk": "low"}
+    """
+    rows = await pool.fetch(
+        "SELECT name, body FROM workflows WHERE is_active = TRUE AND name ILIKE $1 LIMIT 1",
+        f"%{name}%",
+    )
+    if not rows:
+        available = await pool.fetch("SELECT name FROM workflows WHERE is_active = TRUE")
+        return json.dumps({
+            "error": f"Workflow '{name}' not found",
+            "available": [r["name"] for r in available],
+            "suggestion": "Call list_workflows and use the exact name.",
+        })
+    return json.dumps({"name": rows[0]["name"], "instructions": rows[0]["body"]})
+```
+
+Then in your system prompt, add a **Workflows** section:
+
+```
+## Workflows
+
+Named workflows define exact steps for common operations. Before performing any
+multi-step task, call list_workflows to check if one exists. If it does, call
+get_workflow_instructions and follow those steps exactly, in order.
+If the user asks "can you see the workflows?", always call list_workflows and show them.
+```
+
+The `workflows` table minimal schema:
+```sql
+CREATE TABLE workflows (
+    id         TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    name       TEXT NOT NULL,
+    body       TEXT NOT NULL DEFAULT '',
+    is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+Workflow `body` is plain markdown. Users edit it in the app's Settings UI. The AI reads and executes it verbatim — no parsing or interpretation needed.
+
 ---
 
 ## Frontend Chat Component

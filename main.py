@@ -16,6 +16,8 @@ from core.session import Session
 from api.routes.agents import router as agents_router
 from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
+from api.routes.docs import router as docs_router
+from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
 from config import Settings
 
@@ -46,6 +48,8 @@ app.include_router(agents_router)
 app.include_router(chat_router)
 app.include_router(sessions_router)
 app.include_router(approvals_router)
+app.include_router(docs_router)
+app.include_router(packages_router)
 
 app.add_middleware(
     CORSMiddleware,

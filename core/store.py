@@ -32,6 +32,8 @@ class SessionSummary:
     state: str
     created_at: datetime
     message_count: int = 0
+    preview: str = ""
+    updated_at: datetime | None = None
 
 
 # ── Protocol ──────────────────────────────────────────────────────────────────
@@ -166,15 +168,22 @@ class InMemorySessionStore:
         return self._sessions.get(session_id)
 
     async def list_sessions(self) -> list[SessionSummary]:
-        return [
-            SessionSummary(
+        result = []
+        for sid, s in self._sessions.items():
+            preview = next(
+                (m.content[:120] for m in s.messages if m.role == Role.user and m.content),
+                "",
+            )
+            result.append(SessionSummary(
                 session_id=sid,
                 state=s.state,
                 created_at=self._created_at[sid],
+                updated_at=self._created_at[sid],
                 message_count=len(s.messages),
-            )
-            for sid, s in self._sessions.items()
-        ]
+                preview=preview,
+            ))
+        result.sort(key=lambda x: x.updated_at or x.created_at, reverse=True)
+        return result
 
     async def delete_session(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
@@ -419,19 +428,27 @@ class PostgresSessionStore:
     async def list_sessions(self) -> list[SessionSummary]:
         async with self._engine.connect() as conn:
             rows = await conn.execute(text("""
-                SELECT s.id, s.state, s.created_at,
-                       COUNT(m.id) AS message_count
+                SELECT s.id, s.state, s.created_at, s.updated_at,
+                       COUNT(m.id) AS message_count,
+                       (
+                           SELECT content FROM messages
+                           WHERE session_id = s.id AND role = 'user' AND content IS NOT NULL
+                           ORDER BY id LIMIT 1
+                       ) AS preview
                 FROM sessions s
                 LEFT JOIN messages m ON m.session_id = s.id
                 GROUP BY s.id
-                ORDER BY s.created_at DESC
+                ORDER BY s.updated_at DESC NULLS LAST, s.created_at DESC
+                LIMIT 100
             """))
         return [
             SessionSummary(
                 session_id=r["id"],
                 state=r["state"],
                 created_at=r["created_at"],
+                updated_at=r["updated_at"],
                 message_count=r["message_count"],
+                preview=r["preview"] or "",
             )
             for r in rows.mappings()
         ]

@@ -64,6 +64,22 @@ Call write tools directly — the orchestrator handles the approval gate.
 
 **Bulk limit:** max ~15 steps per plan (context window). For larger bulk, recommend CSV import on [Employees](/hr/employees).
 
+## Workflows
+
+Workflows are named, step-by-step procedures defined by the HR team for common operations (e.g. "Monthly report", "New employee onboarding", "Contract renewal"). They are stored in the database and managed in Settings → Workflows.
+
+**When to check:**  
+Before performing any multi-step operation — whenever the user asks for a report, an onboarding, a bulk change, or any task that could follow a repeatable pattern — call `list_workflows` to see what is defined.
+
+**How to execute a workflow:**
+1. Call `list_workflows` to get the list of available workflows.
+2. If one matches the user's request, call `get_workflow_instructions(name)` to retrieve the full steps.
+3. Execute the steps **in order, exactly as written**. Do not skip or reorder steps.
+4. If a step requires information you don't have, ask the user for it before continuing.
+5. If no workflow covers the request, proceed with your best judgment.
+
+**Important:** If the user asks "can you see the workflows?" or "what workflows exist?", always call `list_workflows` and show the names and previews. Never say you cannot see workflows.
+
 ## Tool usage rules
 
 - NEVER use `run_sql` when a specialised tool can answer. It is a last resort for queries no other tool can handle.

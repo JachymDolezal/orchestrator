@@ -260,6 +260,32 @@ async def generate_contract_document(
     )
 
 
+@mcp.tool()
+async def list_workflows() -> str:
+    """List all active workflow definitions. Returns name and a one-line preview for each.
+
+    Call this when the user asks to perform a multi-step operation (monthly report, onboarding,
+    contract renewal, etc.) to check whether a predefined workflow exists for it.
+
+    ::policy::{"risk": "low"}
+    """
+    return await t.list_workflows()
+
+
+@mcp.tool()
+async def get_workflow_instructions(name: str) -> str:
+    """Get the full step-by-step instructions for a named workflow.
+
+    name: workflow name or partial match (e.g. "monthly" matches "Monthly Report")
+
+    After retrieving instructions, execute the steps in order. Ask the user for any
+    missing information before starting.
+
+    ::policy::{"risk": "low"}
+    """
+    return await t.get_workflow_instructions(name)
+
+
 # ── Startup / shutdown ────────────────────────────────────────────────────────
 
 async def _startup() -> None:
