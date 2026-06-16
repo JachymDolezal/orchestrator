@@ -75,8 +75,9 @@ async def handle_tool(
             result = f"Tool '{tool_name}' failed: {e}"
             is_error = True
     elif risk == "medium":
-        log.info("[%s] tool=%s PAUSED — waiting for user confirmation", sid, tool_name)
-        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, mcp_urls)
+        request_id = str(uuid.uuid4())
+        log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
+        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls)
         log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
     else:  # high
         log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
@@ -93,6 +94,7 @@ async def _confirm_with_user(
     tool_name: str,
     tool_args: dict,
     risk: str,
+    request_id: str,
     mcp_urls: list[str] | None = None,
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
@@ -101,7 +103,7 @@ async def _confirm_with_user(
     session.set_state("awaiting_user_confirmation")
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
-        request_id=str(uuid.uuid4()),
+        request_id=request_id,
         tool=tool_name,
         args=tool_args,
         call_id=call_id,
@@ -114,6 +116,13 @@ async def _confirm_with_user(
     session.approval_future = None
     session.pending_tool_call = None
     session.set_state("active")
+
+    decision = "approved" if outcome["approved"] else "rejected"
+    await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
+        request_id=request_id,
+        decision=decision,
+        decided_by="user",
+    )))
 
     if outcome["approved"]:
         args = outcome["args"] if outcome.get("args") is not None else tool_args

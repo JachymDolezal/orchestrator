@@ -51,11 +51,13 @@ function useOrchestratorChat({
   const [contextLimitReached, setContextLimitReached] = (0, import_react.useState)(false);
   const [isLoadingHistory, setIsLoadingHistory] = (0, import_react.useState)(false);
   const abortRef = (0, import_react.useRef)(null);
+  const lastEventIdRef = (0, import_react.useRef)("");
   const historyLoadedRef = (0, import_react.useRef)(false);
   const h = () => ({ Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" });
   const loadSession = (0, import_react.useCallback)(async (sid) => {
     abortRef.current?.abort();
     abortRef.current = null;
+    lastEventIdRef.current = "";
     setBusy(false);
     setContextLimitReached(false);
     setItems([]);
@@ -106,9 +108,11 @@ function useOrchestratorChat({
     setSessionId(sid);
     return sid;
   }, [sessionId, orchestratorUrl, apiKey, agentId, storageKey]);
-  const runSSEStream = (0, import_react.useCallback)(async (sid, signal) => {
+  const runSSEStream = (0, import_react.useCallback)(async (sid, signal, fromEventId) => {
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    if (fromEventId) headers["Last-Event-ID"] = fromEventId;
     const streamResp = await fetch(`${orchestratorUrl}/chat/${sid}/stream`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers,
       signal
     });
     if (!streamResp.ok || !streamResp.body) {
@@ -116,7 +120,7 @@ function useOrchestratorChat({
     }
     const reader = streamResp.body.getReader();
     const dec = new TextDecoder();
-    let buf = "", eventType = "", eventData = "";
+    let buf = "", eventType = "", eventData = "", eventId = "";
     outer: while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -124,9 +128,14 @@ function useOrchestratorChat({
       const lines = buf.split("\n");
       buf = lines.pop() ?? "";
       for (const line of lines) {
-        if (line.startsWith("event: ")) eventType = line.slice(7).trim();
+        if (line.startsWith("id: ")) eventId = line.slice(4).trim();
+        else if (line.startsWith("event: ")) eventType = line.slice(7).trim();
         else if (line.startsWith("data: ")) eventData = line.slice(6).trim();
         else if (line === "" && eventType) {
+          if (eventId) {
+            lastEventIdRef.current = eventId;
+            eventId = "";
+          }
           const type = eventType;
           const raw = eventData;
           eventType = "";
@@ -253,7 +262,7 @@ function useOrchestratorChat({
       const abortCtrl = new AbortController();
       abortRef.current = abortCtrl;
       setBusy(true);
-      runSSEStream(sessionId, abortCtrl.signal).catch((err) => {
+      runSSEStream(sessionId, abortCtrl.signal, lastEventIdRef.current || void 0).catch((err) => {
         if (err?.name !== "AbortError") {
           setItems((prev) => [...prev, {
             kind: "text",
@@ -279,6 +288,7 @@ function useOrchestratorChat({
   const clear = (0, import_react.useCallback)(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    lastEventIdRef.current = "";
     try {
       sessionStorage.removeItem(storageKey);
     } catch {
@@ -304,6 +314,7 @@ ${history}
 Briefly acknowledge that you have this context and are ready to continue.`;
     abortRef.current?.abort();
     abortRef.current = null;
+    lastEventIdRef.current = "";
     try {
       sessionStorage.removeItem(storageKey);
     } catch {

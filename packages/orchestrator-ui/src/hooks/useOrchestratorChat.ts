@@ -24,6 +24,8 @@ export function useOrchestratorChat({
   const [contextLimitReached, setContextLimitReached] = useState(false)
   const [isLoadingHistory, setIsLoadingHistory] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  // Tracks the last SSE event id seen, used to replay missed events on reconnect
+  const lastEventIdRef = useRef<string>('')
   // Prevent double-loading on React Strict Mode double-mount
   const historyLoadedRef = useRef(false)
 
@@ -34,6 +36,7 @@ export function useOrchestratorChat({
   const loadSession = useCallback(async (sid: string) => {
     abortRef.current?.abort()
     abortRef.current = null
+    lastEventIdRef.current = ''
     setBusy(false)
     setContextLimitReached(false)
     setItems([])
@@ -88,9 +91,12 @@ export function useOrchestratorChat({
 
   // ── SSE stream reader ────────────────────────────────────────────────────────
 
-  const runSSEStream = useCallback(async (sid: string, signal: AbortSignal) => {
+  const runSSEStream = useCallback(async (sid: string, signal: AbortSignal, fromEventId?: string) => {
+    const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` }
+    if (fromEventId) headers['Last-Event-ID'] = fromEventId
+
     const streamResp = await fetch(`${orchestratorUrl}/chat/${sid}/stream`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
+      headers,
       signal,
     })
     if (!streamResp.ok || !streamResp.body) {
@@ -99,7 +105,7 @@ export function useOrchestratorChat({
 
     const reader = streamResp.body.getReader()
     const dec = new TextDecoder()
-    let buf = '', eventType = '', eventData = ''
+    let buf = '', eventType = '', eventData = '', eventId = ''
 
     outer: while (true) {
       const { done, value } = await reader.read()
@@ -109,9 +115,11 @@ export function useOrchestratorChat({
       buf = lines.pop() ?? ''
 
       for (const line of lines) {
-        if (line.startsWith('event: '))      eventType = line.slice(7).trim()
+        if (line.startsWith('id: '))         eventId = line.slice(4).trim()
+        else if (line.startsWith('event: ')) eventType = line.slice(7).trim()
         else if (line.startsWith('data: '))  eventData = line.slice(6).trim()
         else if (line === '' && eventType) {
+          if (eventId) { lastEventIdRef.current = eventId; eventId = '' }
           const type = eventType
           const raw  = eventData
           eventType = ''; eventData = ''
@@ -267,13 +275,13 @@ export function useOrchestratorChat({
       return
     }
 
-    // Reconnect SSE if the stream closed while we were waiting for the confirm POST
-    // (e.g. network hiccup). The orchestrator will still emit tool results — pick them up.
+    // Reconnect SSE if the stream closed while we were waiting for the confirm POST.
+    // Send Last-Event-ID so the server replays only events missed during the disconnect.
     if (!abortRef.current) {
       const abortCtrl = new AbortController()
       abortRef.current = abortCtrl
       setBusy(true)
-      runSSEStream(sessionId, abortCtrl.signal)
+      runSSEStream(sessionId, abortCtrl.signal, lastEventIdRef.current || undefined)
         .catch(err => {
           if ((err as Error)?.name !== 'AbortError') {
             setItems(prev => [...prev, {
@@ -303,6 +311,7 @@ export function useOrchestratorChat({
   const clear = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
+    lastEventIdRef.current = ''
     try { sessionStorage.removeItem(storageKey) } catch { /* SSR */ }
     setSessionId(null)
     setItems([])
@@ -327,6 +336,7 @@ export function useOrchestratorChat({
 
     abortRef.current?.abort()
     abortRef.current = null
+    lastEventIdRef.current = ''
     try { sessionStorage.removeItem(storageKey) } catch { /* SSR */ }
     setContextLimitReached(false)
     setItems([])
