@@ -6,10 +6,14 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from config import Settings
+from core.auth.roles import is_admin_role
+from core.mcp import identity
 
 settings = Settings()
 
 _POLICY_MARKER = "::policy::"
+_VALID_RISK = {"low", "medium", "high"}
+_DEFAULT_POLICY = {"risk": "medium", "restricted": True}
 
 # Per-URL caches. Keys are MCP server base URLs.
 _tools_cache: dict[str, list[dict]] = {}        # mcp_url → litellm tool list
@@ -22,17 +26,25 @@ def _parse_tool_description(raw: str) -> tuple[str, dict]:
     """
     Split a tool description into (llm_visible_description, policy_dict).
 
-    Tools embed their approval policy inline:
+    Tools embed their policy inline — this is the *only* role-related config
+    that lives in MCP server code (see docs/security-requirements.md §3.5/§3.6):
 
         Does the useful thing.
 
-        ::policy::{"risk":"high","approver_role":"manager","approval_policy":"ops-alerts"}
+        ::policy::{"risk":"high","approver_role":"manager","restricted":false}
 
     The ::policy:: line is stripped so the LLM only sees the human description.
-    If no marker is present the policy dict defaults to {"risk": "medium"}.
+
+    risk: low | medium | high — approval-workflow tier, unchanged meaning.
+    restricted: bool — false means usable by any authenticated caller with no
+      further config. true means the orchestrator's role policy (§3.6) must
+      have an explicit allowed_roles entry before anyone can see or call it.
+      Fails closed: missing marker, malformed JSON, a missing `restricted`
+      key, or a non-boolean value (e.g. the string "false") all default to
+      restricted=True. Only an explicit JSON `false` opts out.
     """
     if _POLICY_MARKER not in raw:
-        return raw.strip(), {"risk": "medium"}
+        return raw.strip(), dict(_DEFAULT_POLICY)
 
     parts = raw.split(_POLICY_MARKER, 1)
     description = parts[0].strip()
@@ -40,8 +52,15 @@ def _parse_tool_description(raw: str) -> tuple[str, dict]:
 
     try:
         policy = json.loads(policy_raw)
-    except json.JSONDecodeError:
-        policy = {"risk": "medium"}
+        if not isinstance(policy, dict):
+            raise ValueError("policy must be a JSON object")
+    except (json.JSONDecodeError, ValueError):
+        policy = {}
+
+    if policy.get("risk") not in _VALID_RISK:
+        policy["risk"] = "medium"
+    if not isinstance(policy.get("restricted"), bool):
+        policy["restricted"] = True
 
     return description, policy
 
@@ -71,12 +90,24 @@ async def _fetch_tools_from_url(mcp_url: str) -> tuple[list[dict], dict[str, dic
     return litellm_tools, policy_map
 
 
-async def list_tools(mcp_urls: list[str] | None = None) -> tuple[list[dict], dict[str, str]]:
+async def list_tools(
+    mcp_urls: list[str] | None = None,
+    roles: list[str] | None = None,
+    store=None,
+) -> tuple[list[dict], dict[str, str]]:
     """
     Fetch the tool manifest from one or more MCP servers.
 
     mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
     Results are cached per URL. Returns merged (litellm-compatible tools, risk_map).
+
+    roles/store: when both are given, the returned tool list is filtered to
+    what `roles` may actually call (see is_tool_allowed) — this is the
+    "don't even show the LLM a tool it can't use" half of §3.7's two-place
+    enforcement; core/engine/tools.py::handle_tool re-checks at execution
+    time regardless. Callers driving a real LLM turn must always pass both;
+    omitting them returns the unfiltered manifest (e.g. admin tooling that
+    wants the full list).
     """
     urls = mcp_urls or [settings.MCP_SERVER_URL]
 
@@ -97,29 +128,72 @@ async def list_tools(mcp_urls: list[str] | None = None) -> tuple[list[dict], dic
         for name, policy in _policy_cache[url].items():
             merged_risk[name] = policy["risk"]
 
-    return merged_tools, merged_risk
+    if roles is None or store is None:
+        return merged_tools, merged_risk
+
+    allowed_tools = [
+        tool for tool in merged_tools
+        if await is_tool_allowed(tool["function"]["name"], roles, store)
+    ]
+    return allowed_tools, merged_risk
+
+
+async def is_tool_allowed(tool_name: str, roles: list[str], store) -> bool:
+    """
+    True if any of `roles` may call this tool. Admins always pass. A tool
+    declared restricted=False is open to any authenticated caller. A
+    restricted=True tool needs an explicit allowed_roles entry in the
+    orchestrator's policy table (store.get_tool_role_policy) — no entry
+    means default-deny, never open. See docs/security-requirements.md §3.6/§3.7.
+    """
+    if is_admin_role(roles):
+        return True
+    if not get_tool_policy(tool_name).get("restricted", True):
+        return True
+    record = await store.get_tool_role_policy(tool_name)
+    if record is None:
+        return False
+    return bool(set(record.allowed_roles) & set(roles))
 
 
 def get_tool_policy(tool_name: str) -> dict:
     """
     Return the full policy dict for a tool.
-    Falls back to {"risk": "medium"} if tool is unknown or cache is cold.
+    Falls back to a restricted, medium-risk default if the tool is unknown
+    or the cache is cold — an unrecognized tool is never treated as open.
     """
     origin = _tool_origin.get(tool_name)
     if origin is None:
-        return {"risk": "medium"}
-    return _policy_cache.get(origin, {}).get(tool_name, {"risk": "medium"})
+        return dict(_DEFAULT_POLICY)
+    return _policy_cache.get(origin, {}).get(tool_name, dict(_DEFAULT_POLICY))
 
 
-async def call_tool(name: str, args: dict, mcp_urls: list[str] | None = None) -> str:
-    """Execute a tool on the correct MCP server and return its string result."""
+async def call_tool(
+    name: str,
+    args: dict,
+    mcp_urls: list[str] | None = None,
+    user_id: str | None = None,
+    roles: list[str] | None = None,
+) -> str:
+    """Execute a tool on the correct MCP server and return its string result.
+
+    user_id/roles: the ORIGINAL requesting user (not an approver, if this
+    call is resuming after an escalation) — forwarded as a signed identity
+    assertion (§3.9) so the MCP server can apply its own object-level
+    scoping. Every real call site should pass these; omitting them sends no
+    identity header at all rather than an unsigned one.
+    """
     origin = _tool_origin.get(name)
     if origin is None:
         # Fallback: try the first URL in the list (or global default)
         urls = mcp_urls or [settings.MCP_SERVER_URL]
         origin = urls[0]
 
-    async with streamablehttp_client(f"{origin}/mcp") as (read, write, _):
+    headers = None
+    if user_id is not None:
+        headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [])}
+
+    async with streamablehttp_client(f"{origin}/mcp", headers=headers) as (read, write, _):
         async with ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool(name, args)

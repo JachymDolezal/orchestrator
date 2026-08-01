@@ -15,3 +15,7 @@ class AgentRecord:
     metadata: dict
     created_at: datetime
     updated_at: datetime
+    # Which roles may start a session with this agent. Empty = any
+    # authenticated user — this is a coarser, separate check from tool-level
+    # role policy (§3.6), applied once at session creation.
+    allowed_roles: list[str] = field(default_factory=list)

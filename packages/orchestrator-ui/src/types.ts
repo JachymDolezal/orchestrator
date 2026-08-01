@@ -75,6 +75,10 @@ export interface OrchestratorSessionSummary {
   message_count: number
   /** First user message, truncated. Empty string if no messages yet. */
   preview: string
+  /** Owner of the session. Only meaningfully distinct from the caller when
+   * the caller holds an admin-tier role — GET /sessions returns everyone's
+   * sessions for admins, own-only otherwise. */
+  user_id?: string | null
 }
 
 export interface UseOrchestratorSessionsOptions {

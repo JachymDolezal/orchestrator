@@ -14,6 +14,11 @@ class ApprovalRecord:
     approver_role: str
     status: str           # pending | approved | rejected | timed_out
     created_at: datetime
+    # The ORIGINAL requesting user (not the approver) — needed to forward
+    # the correct identity assertion (§3.9) if the tool call resumes after
+    # a server restart, when the live Session object is gone.
+    user_id: Optional[str] = None
+    roles: list = field(default_factory=list)
     decided_by: Optional[str] = None
     patched_args: Optional[dict] = None
     expires_at: Optional[datetime] = None

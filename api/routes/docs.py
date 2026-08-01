@@ -7,10 +7,8 @@ All endpoints require Bearer auth (same key as the rest of the API).
 """
 
 import pathlib
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
-
-from api.deps import require_auth
 
 router = APIRouter(prefix="/docs", tags=["docs"])
 
@@ -49,7 +47,7 @@ _DOCS: dict[str, dict] = {
 }
 
 
-@router.get("", dependencies=[Depends(require_auth)])
+@router.get("")
 async def list_docs():
     """Index of available integration docs."""
     return {
@@ -65,7 +63,7 @@ async def list_docs():
     }
 
 
-@router.get("/{name}", dependencies=[Depends(require_auth)])
+@router.get("/{name}")
 async def get_doc(name: str, format: str = "json"):
     """
     Return an integration doc by name.

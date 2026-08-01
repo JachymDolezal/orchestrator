@@ -54,7 +54,7 @@ async def _loop(session: Session, store) -> None:
     """Core LLM loop shared by run() and resume()."""
     sid = session.session_id
     try:
-        tools, risk_map = await mcp_client.list_tools(session.mcp_servers)
+        tools, risk_map = await mcp_client.list_tools(session.mcp_servers, roles=session.roles, store=store)
         all_tools = meta_tools.META_TOOL_SCHEMAS + tools
         log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 

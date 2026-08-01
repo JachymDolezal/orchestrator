@@ -65,9 +65,22 @@ async def handle_tool(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
+    # Execution-time re-check (§3.7) — don't trust that the model only calls
+    # tools it was shown in the (already role-filtered) tool list. This is
+    # the second of the two required enforcement points, not a redundant one.
+    if not await mcp_client.is_tool_allowed(tool_name, session.roles, store):
+        log.warning("[%s] tool=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.roles)
+        await _record_tool_result(
+            session, call_id, tool_name,
+            f"Tool '{tool_name}' is not permitted for your role.", store,
+        )
+        return True
+
     if risk == "low":
         try:
-            result = await mcp_client.call_tool(tool_name, tool_args, mcp_urls)
+            result = await mcp_client.call_tool(
+                tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            )
             log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
             is_error = False
         except Exception as e:
@@ -127,7 +140,9 @@ async def _confirm_with_user(
     if outcome["approved"]:
         args = outcome["args"] if outcome.get("args") is not None else tool_args
         try:
-            result = await mcp_client.call_tool(tool_name, args, mcp_urls)
+            result = await mcp_client.call_tool(
+                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            )
             if outcome.get("args") is not None:
                 changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
                 if changed:
@@ -166,6 +181,8 @@ async def _escalate(
         risk=risk,
         approver_role=approver_role,
         tool_metadata=policy,
+        user_id=session.user_id,
+        roles=session.roles,
     )
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
@@ -202,7 +219,9 @@ async def _escalate(
     if outcome["decision"] == "approved":
         args = outcome.get("patched_args") or tool_args
         try:
-            return await mcp_client.call_tool(tool_name, args, mcp_urls), False
+            return await mcp_client.call_tool(
+                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            ), False
         except Exception as e:
             return f"Tool '{tool_name}' failed: {e}", True
     return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False

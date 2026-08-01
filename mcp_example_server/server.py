@@ -20,7 +20,9 @@ Multi-step demo (exercises create_plan + start_step):
       escalation for process_payment
 """
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
+
+from identity import IdentityError, caller_identity
 
 mcp = FastMCP("invoice-processor")
 
@@ -66,12 +68,26 @@ _PAYMENT_LOG: list[dict] = []
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 @mcp.tool()
-async def list_pending_invoices() -> str:
+async def list_pending_invoices(ctx: Context) -> str:
     """List all invoices currently awaiting review or approval.
 
-    ::policy::{"risk":"low"}
+    Object-level scoping example (§3.8): a caller without a manager/admin
+    role only sees invoices they submitted themselves — everyone else's are
+    hidden even though the tool itself is unrestricted. Real deployments
+    would resolve the caller's identity against an actual ownership column;
+    here it's a direct match against the mock `submitted_by` field.
+
+    ::policy::{"risk":"low","restricted":false}
     """
+    try:
+        user_id, roles = caller_identity(ctx)
+    except IdentityError as e:
+        return f'{{"error": "identity verification failed: {e}"}}'
+
     pending = [inv for inv in _INVOICES.values() if inv["status"] == "pending"]
+    if not ({"manager", "admin"} & set(roles)):
+        pending = [inv for inv in pending if inv["submitted_by"] == user_id]
+
     if not pending:
         return "No pending invoices."
 
@@ -87,7 +103,7 @@ async def list_pending_invoices() -> str:
 async def get_invoice(invoice_id: str) -> str:
     """Get full details for a specific invoice by its ID (e.g. INV-001).
 
-    ::policy::{"risk":"low"}
+    ::policy::{"risk":"low","restricted":false}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -110,7 +126,7 @@ async def approve_invoice(invoice_id: str) -> str:
 
     This does NOT send payment — use process_payment once the invoice is approved.
 
-    ::policy::{"risk":"medium"}
+    ::policy::{"risk":"medium","restricted":true}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -127,7 +143,7 @@ async def approve_invoice(invoice_id: str) -> str:
 async def reject_invoice(invoice_id: str, reason: str) -> str:
     """Reject an invoice and record the reason.
 
-    ::policy::{"risk":"medium"}
+    ::policy::{"risk":"medium","restricted":true}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -148,7 +164,7 @@ async def process_payment(invoice_id: str) -> str:
     Requires manager approval before execution — this action moves money
     and cannot be automatically undone.
 
-    ::policy::{"risk":"high","approver_role":"finance-manager","approval_policy":"payment-authorisation"}
+    ::policy::{"risk":"high","restricted":true,"approver_role":"finance-manager","approval_policy":"payment-authorisation"}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:

@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 import core.engine.loop as engine
-from api.deps import get_store, require_auth
+from api.deps import get_store
 from models.messages import ModelMessage, Role
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -28,7 +28,7 @@ class RespondRequest(BaseModel):
     patched_args: Optional[dict] = None  # optionally override the tool arguments
 
 
-@router.get("/pending", dependencies=[Depends(require_auth)])
+@router.get("/pending")
 async def list_pending(role: str = "manager", store=Depends(get_store)):
     """List pending approvals for a given role. Pass ?role=manager (default)."""
     approvals = await store.list_pending_approvals(role)
@@ -47,7 +47,7 @@ async def list_pending(role: str = "manager", store=Depends(get_store)):
     ]
 
 
-@router.get("/{approval_id}", dependencies=[Depends(require_auth)])
+@router.get("/{approval_id}")
 async def get_approval(approval_id: str, store=Depends(get_store)):
     approval = await store.get_approval(approval_id)
     if approval is None:
@@ -66,7 +66,7 @@ async def get_approval(approval_id: str, store=Depends(get_store)):
     }
 
 
-@router.post("/{approval_id}/respond", dependencies=[Depends(require_auth)])
+@router.post("/{approval_id}/respond")
 async def respond_to_approval(
     approval_id: str,
     body: RespondRequest,
@@ -112,7 +112,12 @@ async def respond_to_approval(
             from core.mcp import client as mcp_client
             args = body.patched_args or approval.tool_args
             try:
-                tool_result = await mcp_client.call_tool(approval.tool_name, args)
+                # Forward the ORIGINAL requester's identity, not the
+                # approver's — the live Session is gone after a restart, so
+                # this has to come from the persisted approval record (§3.9).
+                tool_result = await mcp_client.call_tool(
+                    approval.tool_name, args, user_id=approval.user_id, roles=approval.roles,
+                )
             except Exception as e:
                 tool_result = f"Tool execution failed: {e}"
 

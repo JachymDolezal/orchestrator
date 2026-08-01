@@ -16,6 +16,50 @@ services:
       timeout: 5s
       retries: 5
 
+  # Isolated, disposable DB for tests — never the same instance/port/DB name
+  # as the dev postgres above. `scripts/testdb_down.sh` wipes it completely;
+  # nothing here is meant to persist between test runs.
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: orchestrator
+      POSTGRES_PASSWORD: orchestrator
+      POSTGRES_DB: orchestrator_test
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orchestrator"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    profiles:
+      - test
+
+  # Local dev IdP for testing the orchestrator's OIDC auth (§3.1/§3.2).
+  # Imports keycloak/realm-export.json on startup: realm "orchestrator",
+  # composite roles admin > manager > user, a public "dashboard" client
+  # (Auth Code + PKCE) with a custom audience mapper for "orchestrator-api",
+  # and three seeded test users (test-admin/test-manager/test-user, password
+  # = username). Dev-only credentials — never use this realm export as-is
+  # for anything beyond local testing.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && echo -e 'GET /realms/orchestrator/.well-known/openid-configuration HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'issuer' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
   minio:
     image: minio/minio:latest
     restart: unless-stopped

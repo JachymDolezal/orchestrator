@@ -14,6 +14,12 @@ class Session:
     def __init__(self, session_id: str):
         self.session_id = session_id
 
+        # Ownership — who created this session, and their roles at that time.
+        # None only for sessions created before auth existed; never treated
+        # as "owned by everyone."
+        self.user_id: str | None = None
+        self.roles: list[str] = []
+
         # Agent configuration (snapshotted at session creation)
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []

@@ -1,0 +1,89 @@
+{
+  "realm": "orchestrator",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      { "name": "user", "description": "Baseline authenticated caller — unrestricted tools only" },
+      {
+        "name": "manager",
+        "description": "Elevated business role — restricted tools per policy, often the configured approver",
+        "composite": true,
+        "composites": { "realm": ["user"] }
+      },
+      {
+        "name": "admin",
+        "description": "Bypasses all tool restrictions — owns tool role policy and agent config",
+        "composite": true,
+        "composites": { "realm": ["manager"] }
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "dashboard",
+      "name": "Test dashboard",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["http://localhost:5173/*"],
+      "webOrigins": ["http://localhost:5173"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "orchestrator-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "orchestrator-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "test-admin",
+      "enabled": true,
+      "email": "test-admin@example.local",
+      "firstName": "Test",
+      "lastName": "Admin",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [{ "type": "password", "value": "test-admin", "temporary": false }],
+      "realmRoles": ["admin"]
+    },
+    {
+      "username": "test-manager",
+      "enabled": true,
+      "email": "test-manager@example.local",
+      "firstName": "Test",
+      "lastName": "Manager",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [{ "type": "password", "value": "test-manager", "temporary": false }],
+      "realmRoles": ["manager"]
+    },
+    {
+      "username": "test-user",
+      "enabled": true,
+      "email": "test-user@example.local",
+      "firstName": "Test",
+      "lastName": "User",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [{ "type": "password", "value": "test-user", "temporary": false }],
+      "realmRoles": ["user"]
+    }
+  ]
+}
