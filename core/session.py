@@ -14,25 +14,21 @@ class Session:
     def __init__(self, session_id: str):
         self.session_id = session_id
 
-        # Ownership — who created this session, and their roles at that time.
-        # None only for sessions created before auth existed; never treated
-        # as "owned by everyone."
         self.user_id: str | None = None
         self.roles: list[str] = []
 
-        # Agent configuration (snapshotted at session creation)
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []
         self.model: str | None = None
         self.metadata: dict = {}
 
-        # Message history
         self.messages: list[ModelMessage] = []
         self.ui_messages: list[UIMessage] = []
 
         # State machine:
         #   active | awaiting_user_confirmation | awaiting_escalation_approval
         #   awaiting_input | completed | failed | cancelled | error
+        # TODO change to enum of states
         self.state: str = "active"
 
         # Set while the engine is paused waiting for user confirmation

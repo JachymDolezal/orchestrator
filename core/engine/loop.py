@@ -7,6 +7,9 @@ import os
 
 from core.engine import meta_tools
 
+from config import Settings
+
+
 log = logging.getLogger(__name__)
 from core.engine.llm import stream_llm
 from core.engine.tools import handle_tool
@@ -30,8 +33,9 @@ from models.events import (
 )
 from models.messages import ModelMessage, Role
 
-MAX_ITERATIONS = int(os.environ.get("MAX_ITERATIONS", "25"))
+settings = Settings()
 
+#:TODO make this a normal service
 
 async def run(session: Session, user_message: str, store) -> None:
     """Entry point: append user message then run the LLM loop."""
@@ -58,7 +62,7 @@ async def _loop(session: Session, store) -> None:
         all_tools = meta_tools.META_TOOL_SCHEMAS + tools
         log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
-        for iteration in range(MAX_ITERATIONS):
+        for iteration in range(settings.MAX_ITERATIONS):
             log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
             text_buffer, tool_call_list, finish_reason = await stream_llm(session, all_tools)
             log.info("[%s] LLM done — finish_reason=%s tool_calls=%d", sid, finish_reason, len(tool_call_list))
@@ -115,7 +119,7 @@ async def _loop(session: Session, store) -> None:
                 await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                 return
 
-        log.warning("[%s] max iterations (%d) reached", sid, MAX_ITERATIONS)
+        log.warning("[%s] max iterations (%d) reached", sid, settings.MAX_ITERATIONS)
         if session.plan:
             session.plan.complete()
         await store.set_state(session.session_id, "completed")

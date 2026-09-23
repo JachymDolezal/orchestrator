@@ -5,6 +5,13 @@ import {
   MarkdownMessage,
   type ChatItem,
 } from '@bitswan/orchestrator-ui'
+import { SendIcon, SquareIcon, TriangleAlertIcon } from 'lucide-react'
+
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { cn } from '@/lib/utils'
 
 interface ChatPageProps {
   items: ChatItem[]
@@ -18,10 +25,10 @@ interface ChatPageProps {
 
 export default function ChatPage({ items, busy, contextLimitReached, isLoadingHistory, send, confirm, cancel }: ChatPageProps) {
   const [input, setInput] = useState('')
-  const listRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight })
+    viewportRef.current?.scrollTo({ top: viewportRef.current.scrollHeight })
   }, [items])
 
   function handleSend() {
@@ -31,51 +38,69 @@ export default function ChatPage({ items, busy, contextLimitReached, isLoadingHi
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', flex: 1, maxWidth: 760, margin: '0 auto', width: '100%' }}>
-      <div ref={listRef} style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {isLoadingHistory && <p style={{ color: '#888' }}>Loading history…</p>}
-        {items.map((item, i) => {
-          if (item.kind === 'text') {
-            return (
-              <div key={i} style={{ alignSelf: item.role === 'user' ? 'flex-end' : 'flex-start', maxWidth: '80%' }}>
-                <div style={{
-                  background: item.role === 'user' ? '#2b6ca3' : '#f0f0f0',
-                  color: item.role === 'user' ? '#fff' : '#111',
-                  padding: '8px 14px', borderRadius: 12, whiteSpace: 'pre-wrap',
-                }}>
-                  {item.role === 'assistant' ? <MarkdownMessage content={item.content} /> : item.content}
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col overflow-hidden">
+      <ScrollArea className="flex-1" viewportRef={viewportRef}>
+        <div className="flex flex-col gap-3 p-4">
+          {isLoadingHistory && (
+            <p className="text-muted-foreground text-sm">Loading history…</p>
+          )}
+          {items.map((item, i) => {
+            if (item.kind === 'text') {
+              const isUser = item.role === 'user'
+              return (
+                <div key={i} className={cn('max-w-[80%]', isUser ? 'self-end' : 'self-start')}>
+                  <div
+                    className={cn(
+                      'rounded-xl px-3.5 py-2 text-sm',
+                      isUser
+                        ? 'bg-primary text-primary-foreground whitespace-pre-wrap'
+                        : 'bg-muted text-foreground markdown-body',
+                    )}
+                  >
+                    {isUser ? item.content : <MarkdownMessage content={item.content} />}
+                  </div>
                 </div>
-              </div>
-            )
-          }
-          if (item.kind === 'tool_call') {
-            return <div key={i}><ToolCallBadge item={item} /></div>
-          }
-          if (item.kind === 'approval') {
-            return <div key={i}><ApprovalCard item={item} onConfirm={confirm} /></div>
-          }
-          return null
-        })}
-      </div>
+              )
+            }
+            if (item.kind === 'tool_call') {
+              return <div key={i} className="self-start"><ToolCallBadge item={item} /></div>
+            }
+            if (item.kind === 'approval') {
+              return <div key={i}><ApprovalCard item={item} onConfirm={confirm} /></div>
+            }
+            return null
+          })}
+        </div>
+      </ScrollArea>
 
       {contextLimitReached && (
-        <div style={{ padding: '8px 16px', background: '#fff3cd', fontSize: 13 }}>
-          This session hit its context limit. Start a new chat to continue.
-        </div>
+        <Alert variant="warning" className="rounded-none border-x-0 border-b-0">
+          <TriangleAlertIcon />
+          <AlertDescription>
+            This session hit its context limit. Start a new chat to continue.
+          </AlertDescription>
+        </Alert>
       )}
 
-      <div style={{ display: 'flex', gap: 8, padding: 12, borderTop: '1px solid #ddd' }}>
-        <input
+      <div className="flex items-center gap-2 border-t p-3">
+        <Input
           value={input}
           onChange={e => setInput(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && !e.shiftKey && handleSend()}
+          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() } }}
           disabled={busy || contextLimitReached}
           placeholder="Ask the assistant…"
-          style={{ flex: 1, padding: '8px 12px', borderRadius: 8, border: '1px solid #ccc' }}
         />
-        {busy
-          ? <button onClick={cancel}>Cancel</button>
-          : <button onClick={handleSend} disabled={contextLimitReached}>Send</button>}
+        {busy ? (
+          <Button variant="outline" onClick={cancel}>
+            <SquareIcon />
+            Cancel
+          </Button>
+        ) : (
+          <Button onClick={handleSend} disabled={contextLimitReached || !input.trim()}>
+            <SendIcon />
+            Send
+          </Button>
+        )}
       </div>
     </div>
   )

@@ -48,11 +48,6 @@ if settings.AUTH_DISABLED:
         settings.AUTH_DISABLED_USER_ID, settings.AUTH_DISABLED_ROLES,
     )
 
-# Separate boundary from user auth: required unconditionally (even with
-# AUTH_DISABLED) because it protects orchestrator -> MCP calls, not the
-# frontend -> orchestrator boundary. Without it every tool call would send
-# no identity assertion at all, and MCP servers would have nothing to scope
-# object-level access on (§3.8/§3.9).
 if not settings.MCP_IDENTITY_SECRET:
     raise RuntimeError(
         "MCP_IDENTITY_SECRET is not set — the orchestrator cannot sign "
@@ -81,9 +76,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Orchestrator", lifespan=lifespan)
 
-# Auth applied globally per router, not opt-in per route — a new endpoint is
-# protected by default. packages_router is the one deliberate, documented
-# exception (see api/routes/packages.py — npm install can't send a Bearer token).
 _auth_dep = [Depends(require_auth)]
 app.include_router(agents_router, dependencies=_auth_dep)
 app.include_router(chat_router, dependencies=_auth_dep)

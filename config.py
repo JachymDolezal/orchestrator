@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
+    MAX_ITERATIONS: int = 10
     LITELLM_MODEL: str                        # e.g. "anthropic/claude-sonnet-4-6"
     LITELLM_BASE_URL: str = ""                # litellm proxy URL, empty = use provider directly
     LITELLM_API_KEY: str                      # provider or proxy API key

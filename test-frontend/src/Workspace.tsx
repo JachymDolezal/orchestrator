@@ -1,6 +1,10 @@
 import { useEffect, useState, useRef } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { useOrchestratorChat, useOrchestratorSessions } from '@bitswan/orchestrator-ui'
+import { LogOutIcon } from 'lucide-react'
+
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { rolesFromToken } from './jwt'
 import * as api from './api'
 import type { Agent } from './api'
@@ -73,7 +77,7 @@ export default function Workspace() {
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh' }}>
+    <div className="flex h-screen">
       <Sidebar
         sessions={sessionsList.sessions}
         loadingSessions={sessionsList.loading}
@@ -88,18 +92,18 @@ export default function Workspace() {
         onSetView={setView}
       />
 
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <header style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '10px 16px', borderBottom: '1px solid #ddd',
-        }}>
-          <div>
-            <strong>{username}</strong>
-            <span style={{ color: '#888', marginLeft: 8, fontSize: 13 }}>
-              {roles.length ? roles.join(', ') : 'no roles'}
-            </span>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex items-center justify-between gap-4 border-b px-4 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-sm font-semibold">{username}</span>
+            {roles.length
+              ? roles.map(r => <Badge key={r} variant="secondary">{r}</Badge>)
+              : <Badge variant="outline">no roles</Badge>}
           </div>
-          <button onClick={handleLogout}>Log out</button>
+          <Button variant="ghost" size="sm" onClick={handleLogout}>
+            <LogOutIcon />
+            Log out
+          </Button>
         </header>
 
         {view === 'admin' && isAdmin

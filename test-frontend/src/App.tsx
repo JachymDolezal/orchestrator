@@ -1,12 +1,14 @@
 import { useAuth } from 'react-oidc-context'
+import { AlertCircleIcon } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import Workspace from './Workspace'
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{
-      display: 'flex', flexDirection: 'column', alignItems: 'center',
-      justifyContent: 'center', height: '100vh', gap: 16,
-    }}>
+    <div className="flex h-screen flex-col items-center justify-center gap-4 p-6">
       {children}
     </div>
   )
@@ -15,13 +17,19 @@ function Centered({ children }: { children: React.ReactNode }) {
 export default function App() {
   const auth = useAuth()
 
-  if (auth.isLoading) return <Centered>Loading…</Centered>
+  if (auth.isLoading) {
+    return <Centered><p className="text-muted-foreground text-sm">Loading…</p></Centered>
+  }
 
   if (auth.error) {
     return (
       <Centered>
-        <p>Auth error: {auth.error.message}</p>
-        <button onClick={() => auth.signinRedirect()}>Try again</button>
+        <Alert variant="destructive" className="max-w-md">
+          <AlertCircleIcon />
+          <AlertTitle>Authentication failed</AlertTitle>
+          <AlertDescription>{auth.error.message}</AlertDescription>
+        </Alert>
+        <Button onClick={() => auth.signinRedirect()}>Try again</Button>
       </Centered>
     )
   }
@@ -29,14 +37,20 @@ export default function App() {
   if (!auth.isAuthenticated) {
     return (
       <Centered>
-        <h1 style={{ margin: 0 }}>Orchestrator test app</h1>
-        <p style={{ color: '#888', maxWidth: 360, textAlign: 'center' }}>
-          Log in via Keycloak — try test-admin, test-manager, or test-user to
-          see different tools available in the chat.
-        </p>
-        <button onClick={() => auth.signinRedirect()} style={{ padding: '8px 20px' }}>
-          Log in
-        </button>
+        <Card className="w-full max-w-sm">
+          <CardContent className="flex flex-col items-center gap-4 text-center">
+            <h1 className="text-xl font-semibold">Orchestrator test app</h1>
+            <p className="text-muted-foreground text-sm">
+              Log in via Keycloak — try <code className="font-mono">test-admin</code>,{' '}
+              <code className="font-mono">test-manager</code> or{' '}
+              <code className="font-mono">test-user</code> to see different tools
+              available in the chat.
+            </p>
+            <Button className="w-full" onClick={() => auth.signinRedirect()}>
+              Log in
+            </Button>
+          </CardContent>
+        </Card>
       </Centered>
     )
   }

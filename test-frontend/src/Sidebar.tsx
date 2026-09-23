@@ -1,4 +1,12 @@
 import type { OrchestratorSessionSummary } from '@bitswan/orchestrator-ui'
+import { MessageSquarePlusIcon, XIcon } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Separator } from '@/components/ui/separator'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { cn } from '@/lib/utils'
 import type { Agent } from './api'
 
 interface SidebarProps {
@@ -30,72 +38,73 @@ export default function Sidebar({
   agents, currentAgentId, onNewChat, isAdmin, view, onSetView,
 }: SidebarProps) {
   return (
-    <aside style={{
-      width: 260, flex: 'none', borderRight: '1px solid #ddd',
-      display: 'flex', flexDirection: 'column', height: '100vh',
-    }}>
-      <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <select
-          value={currentAgentId}
-          onChange={e => onNewChat(e.target.value)}
-          style={{ padding: '6px 8px', borderRadius: 6 }}
-        >
-          {agents.map(a => (
-            <option key={a.agent_id} value={a.agent_id}>{a.name}</option>
-          ))}
-        </select>
-        <button onClick={() => onNewChat(currentAgentId)}>+ New chat</button>
+    <aside className="bg-card flex h-screen w-64 flex-none flex-col border-r">
+      <div className="flex flex-col gap-2 p-3">
+        <Select value={currentAgentId} onValueChange={onNewChat}>
+          <SelectTrigger size="sm" aria-label="Agent">
+            <SelectValue placeholder="Select an agent" />
+          </SelectTrigger>
+          <SelectContent>
+            {agents.map(a => (
+              <SelectItem key={a.agent_id} value={a.agent_id}>{a.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Button size="sm" onClick={() => onNewChat(currentAgentId)}>
+          <MessageSquarePlusIcon />
+          New chat
+        </Button>
+
         {isAdmin && (
-          <div style={{ display: 'flex', gap: 4 }}>
-            <button
-              onClick={() => onSetView('chat')}
-              style={{ flex: 1, fontWeight: view === 'chat' ? 700 : 400 }}
-            >
-              Chat
-            </button>
-            <button
-              onClick={() => onSetView('admin')}
-              style={{ flex: 1, fontWeight: view === 'admin' ? 700 : 400 }}
-            >
-              Admin
-            </button>
-          </div>
+          <Tabs value={view} onValueChange={v => onSetView(v as 'chat' | 'admin')}>
+            <TabsList className="w-full">
+              <TabsTrigger value="chat">Chat</TabsTrigger>
+              <TabsTrigger value="admin">Admin</TabsTrigger>
+            </TabsList>
+          </Tabs>
         )}
       </div>
 
-      <div style={{ flex: 1, overflowY: 'auto', padding: '0 8px' }}>
-        {loadingSessions && <p style={{ color: '#888', fontSize: 13, padding: 8 }}>Loading…</p>}
-        {!loadingSessions && sessions.length === 0 && (
-          <p style={{ color: '#888', fontSize: 13, padding: 8 }}>No sessions yet.</p>
-        )}
-        {sessions.map(s => (
-          <div
-            key={s.session_id}
-            onClick={() => onSelectSession(s.session_id)}
-            style={{
-              padding: '8px 10px', borderRadius: 6, cursor: 'pointer', marginBottom: 2,
-              background: s.session_id === activeSessionId ? '#e8f0fa' : 'transparent',
-              display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6,
-            }}
-          >
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {s.preview || '(empty session)'}
-              </div>
-              <div style={{ fontSize: 11, color: '#888' }}>
-                {isAdmin && s.user_id ? `${s.user_id} · ` : ''}{timeAgo(s.updated_at ?? s.created_at)}
-              </div>
-            </div>
-            <button
-              onClick={e => { e.stopPropagation(); onDeleteSession(s.session_id) }}
-              style={{ border: 'none', background: 'none', color: '#c00', padding: '0 4px', fontSize: 13 }}
-              title="Delete session"
+      <Separator />
+
+      <ScrollArea className="flex-1">
+        <div className="flex flex-col gap-0.5 p-2">
+          {loadingSessions && (
+            <p className="text-muted-foreground p-2 text-xs">Loading…</p>
+          )}
+          {!loadingSessions && sessions.length === 0 && (
+            <p className="text-muted-foreground p-2 text-xs">No sessions yet.</p>
+          )}
+          {sessions.map(s => (
+            <div
+              key={s.session_id}
+              onClick={() => onSelectSession(s.session_id)}
+              className={cn(
+                'group flex cursor-pointer items-start justify-between gap-1 rounded-md px-2 py-1.5 transition-colors',
+                s.session_id === activeSessionId ? 'bg-accent' : 'hover:bg-accent/50',
+              )}
             >
-              ×
-            </button>
-          </div>
-        ))}
-      </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs">{s.preview || '(empty session)'}</div>
+                <div className="text-muted-foreground text-[11px]">
+                  {isAdmin && s.user_id ? `${s.user_id} · ` : ''}
+                  {timeAgo(s.updated_at ?? s.created_at)}
+                </div>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                title="Delete session"
+                className="text-muted-foreground hover:text-destructive opacity-0 transition-opacity group-hover:opacity-100"
+                onClick={e => { e.stopPropagation(); onDeleteSession(s.session_id) }}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          ))}
+        </div>
+      </ScrollArea>
     </aside>
   )
 }

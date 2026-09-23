@@ -1,6 +1,18 @@
 import { useEffect, useState, useCallback } from 'react'
 import * as api from './api'
 import type { Agent, ToolPolicy, PendingApproval } from './api'
+import { AlertCircleIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react'
+
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 
 interface AdminPanelProps {
   accessToken: string
@@ -8,32 +20,39 @@ interface AdminPanelProps {
   onAgentsChanged: () => void
 }
 
-type Tab = 'agents' | 'policies' | 'approvals'
+function ErrorLine({ message }: { message: string }) {
+  if (!message) return null
+  return (
+    <Alert variant="destructive" className="mb-4">
+      <AlertCircleIcon />
+      <AlertDescription>{message}</AlertDescription>
+    </Alert>
+  )
+}
 
 export default function AdminPanel({ accessToken, currentUsername, onAgentsChanged }: AdminPanelProps) {
-  const [tab, setTab] = useState<Tab>('agents')
-
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 20, maxWidth: 820, margin: '0 auto', width: '100%' }}>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20, borderBottom: '1px solid #ddd' }}>
-        {(['agents', 'policies', 'approvals'] as Tab[]).map(t => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            style={{
-              border: 'none', borderBottom: tab === t ? '2px solid #2b6ca3' : '2px solid transparent',
-              borderRadius: 0, background: 'none', padding: '8px 4px', fontWeight: tab === t ? 700 : 400,
-            }}
-          >
-            {t === 'agents' ? 'Agents' : t === 'policies' ? 'Tool policies' : 'Pending approvals'}
-          </button>
-        ))}
-      </div>
+    <ScrollArea className="flex-1">
+      <div className="mx-auto w-full max-w-4xl p-6">
+        <Tabs defaultValue="agents" className="gap-6">
+          <TabsList>
+            <TabsTrigger value="agents">Agents</TabsTrigger>
+            <TabsTrigger value="policies">Tool policies</TabsTrigger>
+            <TabsTrigger value="approvals">Pending approvals</TabsTrigger>
+          </TabsList>
 
-      {tab === 'agents' && <AgentsTab accessToken={accessToken} onChanged={onAgentsChanged} />}
-      {tab === 'policies' && <PoliciesTab accessToken={accessToken} />}
-      {tab === 'approvals' && <ApprovalsTab accessToken={accessToken} currentUsername={currentUsername} />}
-    </div>
+          <TabsContent value="agents">
+            <AgentsTab accessToken={accessToken} onChanged={onAgentsChanged} />
+          </TabsContent>
+          <TabsContent value="policies">
+            <PoliciesTab accessToken={accessToken} />
+          </TabsContent>
+          <TabsContent value="approvals">
+            <ApprovalsTab accessToken={accessToken} currentUsername={currentUsername} />
+          </TabsContent>
+        </Tabs>
+      </div>
+    </ScrollArea>
   )
 }
 
@@ -72,60 +91,120 @@ function AgentsTab({ accessToken, onChanged }: { accessToken: string; onChanged:
 
   return (
     <div>
-      {error && <p style={{ color: '#c00' }}>{error}</p>}
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-        <thead>
-          <tr style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>
-            <th style={{ padding: 6 }}>Name</th>
-            <th style={{ padding: 6 }}>MCP servers</th>
-            <th style={{ padding: 6 }}>Allowed roles</th>
-            <th style={{ padding: 6 }} />
-          </tr>
-        </thead>
-        <tbody>
-          {agents.map(a => (
-            <tr key={a.agent_id} style={{ borderBottom: '1px solid #eee' }}>
-              <td style={{ padding: 6 }}>{a.name}</td>
-              <td style={{ padding: 6, color: '#888' }}>{a.mcp_servers.join(', ')}</td>
-              <td style={{ padding: 6, color: '#888' }}>{a.allowed_roles.length ? a.allowed_roles.join(', ') : 'any authenticated user'}</td>
-              <td style={{ padding: 6, display: 'flex', gap: 6 }}>
-                <button onClick={() => setEditing({ ...a, ['allowed_roles_raw' as never]: a.allowed_roles.join(', ') })}>Edit</button>
-                <button onClick={() => api.deleteAgent(accessToken, a.agent_id).then(() => { refresh(); onChanged() })}>Delete</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <ErrorLine message={error} />
 
-      {!editing && <button style={{ marginTop: 14 }} onClick={() => setEditing({})}>+ New agent</button>}
+      <Card className="py-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="pl-4">Name</TableHead>
+              <TableHead>MCP servers</TableHead>
+              <TableHead>Allowed roles</TableHead>
+              <TableHead className="pr-4" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {agents.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={4} className="text-muted-foreground py-6 text-center">
+                  No agents registered.
+                </TableCell>
+              </TableRow>
+            )}
+            {agents.map(a => (
+              <TableRow key={a.agent_id}>
+                <TableCell className="pl-4 font-medium">{a.name}</TableCell>
+                <TableCell className="text-muted-foreground font-mono text-xs">
+                  {a.mcp_servers.join(', ') || '—'}
+                </TableCell>
+                <TableCell>
+                  {a.allowed_roles.length
+                    ? <div className="flex flex-wrap gap-1">{a.allowed_roles.map(r => <Badge key={r} variant="secondary">{r}</Badge>)}</div>
+                    : <span className="text-muted-foreground text-xs">any authenticated user</span>}
+                </TableCell>
+                <TableCell className="pr-4">
+                  <div className="flex justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setEditing({ ...a, ['allowed_roles_raw' as never]: a.allowed_roles.join(', ') })}
+                    >
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => api.deleteAgent(accessToken, a.agent_id).then(() => { refresh(); onChanged() })}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+
+      {!editing && (
+        <Button className="mt-4" onClick={() => setEditing({})}>
+          <PlusIcon />
+          New agent
+        </Button>
+      )}
 
       {editing && (
-        <div style={{ marginTop: 16, border: '1px solid #ddd', borderRadius: 8, padding: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <label>Name<br />
-            <input value={editing.name ?? ''} onChange={e => setEditing({ ...editing, name: e.target.value })} style={{ width: '100%' }} />
-          </label>
-          <label>System prompt<br />
-            <textarea value={editing.system_prompt ?? ''} onChange={e => setEditing({ ...editing, system_prompt: e.target.value })} rows={4} style={{ width: '100%' }} />
-          </label>
-          <label>MCP servers (comma-separated URLs)<br />
-            <input
-              value={(editing.mcp_servers ?? []).join(', ')}
-              onChange={e => setEditing({ ...editing, mcp_servers: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
-              style={{ width: '100%' }}
-            />
-          </label>
-          <label>Allowed roles (comma-separated, empty = any authenticated user)<br />
-            <input
-              defaultValue={(editing as unknown as { allowed_roles_raw?: string }).allowed_roles_raw ?? ''}
-              onChange={e => setEditing({ ...editing, ['allowed_roles_raw' as never]: e.target.value } as Partial<Agent>)}
-              style={{ width: '100%' }}
-            />
-          </label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button onClick={save}>Save</button>
-            <button onClick={() => setEditing(null)}>Cancel</button>
-          </div>
-        </div>
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle>{editing.agent_id ? 'Edit agent' : 'New agent'}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="agent-name">Name</Label>
+              <Input
+                id="agent-name"
+                value={editing.name ?? ''}
+                onChange={e => setEditing({ ...editing, name: e.target.value })}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="agent-prompt">System prompt</Label>
+              <Textarea
+                id="agent-prompt"
+                rows={5}
+                value={editing.system_prompt ?? ''}
+                onChange={e => setEditing({ ...editing, system_prompt: e.target.value })}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="agent-mcp">MCP servers</Label>
+              <Input
+                id="agent-mcp"
+                placeholder="http://localhost:8001, …"
+                value={(editing.mcp_servers ?? []).join(', ')}
+                onChange={e => setEditing({ ...editing, mcp_servers: e.target.value.split(',').map(s => s.trim()).filter(Boolean) })}
+              />
+              <p className="text-muted-foreground text-xs">Comma-separated URLs.</p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="agent-roles">Allowed roles</Label>
+              <Input
+                id="agent-roles"
+                placeholder="manager, user"
+                defaultValue={(editing as unknown as { allowed_roles_raw?: string }).allowed_roles_raw ?? ''}
+                onChange={e => setEditing({ ...editing, ['allowed_roles_raw' as never]: e.target.value } as Partial<Agent>)}
+              />
+              <p className="text-muted-foreground text-xs">
+                Comma-separated. Empty = any authenticated user.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Button onClick={save}>Save</Button>
+              <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+            </div>
+          </CardContent>
+        </Card>
       )}
     </div>
   )
@@ -158,41 +237,78 @@ function PoliciesTab({ accessToken }: { accessToken: string }) {
 
   return (
     <div>
-      <p style={{ color: '#888', fontSize: 13 }}>
-        No row for a tool = default-deny for any <code>restricted: true</code> tool. Unrestricted tools don't need an entry.
+      <p className="text-muted-foreground mb-4 text-sm">
+        No row for a tool = default-deny for any <code className="font-mono">restricted: true</code> tool.
+        Unrestricted tools don't need an entry.
       </p>
-      {error && <p style={{ color: '#c00' }}>{error}</p>}
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-        <thead>
-          <tr style={{ textAlign: 'left', borderBottom: '1px solid #ddd' }}>
-            <th style={{ padding: 6 }}>Tool</th>
-            <th style={{ padding: 6 }}>Allowed roles</th>
-            <th style={{ padding: 6 }}>Approver role</th>
-            <th style={{ padding: 6 }}>Updated by</th>
-            <th style={{ padding: 6 }} />
-          </tr>
-        </thead>
-        <tbody>
-          {policies.map(p => (
-            <tr key={p.tool_name} style={{ borderBottom: '1px solid #eee' }}>
-              <td style={{ padding: 6 }}><code>{p.tool_name}</code></td>
-              <td style={{ padding: 6 }}>{p.allowed_roles.join(', ') || '—'}</td>
-              <td style={{ padding: 6 }}>{p.approver_role || '—'}</td>
-              <td style={{ padding: 6, color: '#888' }}>{p.updated_by ?? '—'}</td>
-              <td style={{ padding: 6 }}>
-                <button onClick={() => api.deleteToolPolicy(accessToken, p.tool_name).then(refresh)}>Delete</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
 
-      <div style={{ marginTop: 16, border: '1px solid #ddd', borderRadius: 8, padding: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'end' }}>
-        <label>Tool name<br /><input value={newTool} onChange={e => setNewTool(e.target.value)} /></label>
-        <label>Allowed roles (comma-sep)<br /><input value={newRoles} onChange={e => setNewRoles(e.target.value)} /></label>
-        <label>Approver role (high-risk only)<br /><input value={newApprover} onChange={e => setNewApprover(e.target.value)} /></label>
-        <button onClick={submit}>Set policy</button>
-      </div>
+      <ErrorLine message={error} />
+
+      <Card className="py-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="pl-4">Tool</TableHead>
+              <TableHead>Allowed roles</TableHead>
+              <TableHead>Approver role</TableHead>
+              <TableHead>Updated by</TableHead>
+              <TableHead className="pr-4" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {policies.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={5} className="text-muted-foreground py-6 text-center">
+                  No tool policies set.
+                </TableCell>
+              </TableRow>
+            )}
+            {policies.map(p => (
+              <TableRow key={p.tool_name}>
+                <TableCell className="pl-4 font-mono text-xs">{p.tool_name}</TableCell>
+                <TableCell>
+                  {p.allowed_roles.length
+                    ? <div className="flex flex-wrap gap-1">{p.allowed_roles.map(r => <Badge key={r} variant="secondary">{r}</Badge>)}</div>
+                    : '—'}
+                </TableCell>
+                <TableCell>{p.approver_role || '—'}</TableCell>
+                <TableCell className="text-muted-foreground">{p.updated_by ?? '—'}</TableCell>
+                <TableCell className="pr-4">
+                  <div className="flex justify-end">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => api.deleteToolPolicy(accessToken, p.tool_name).then(refresh)}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+
+      <Card className="mt-4">
+        <CardHeader><CardTitle>Set policy</CardTitle></CardHeader>
+        <CardContent className="flex flex-wrap items-end gap-3">
+          <div className="flex min-w-48 flex-1 flex-col gap-2">
+            <Label htmlFor="pol-tool">Tool name</Label>
+            <Input id="pol-tool" value={newTool} onChange={e => setNewTool(e.target.value)} />
+          </div>
+          <div className="flex min-w-48 flex-1 flex-col gap-2">
+            <Label htmlFor="pol-roles">Allowed roles</Label>
+            <Input id="pol-roles" placeholder="manager, user" value={newRoles} onChange={e => setNewRoles(e.target.value)} />
+          </div>
+          <div className="flex min-w-48 flex-1 flex-col gap-2">
+            <Label htmlFor="pol-approver">Approver role</Label>
+            <Input id="pol-approver" placeholder="high-risk only" value={newApprover} onChange={e => setNewApprover(e.target.value)} />
+          </div>
+          <Button onClick={submit} disabled={!newTool.trim()}>Set policy</Button>
+        </CardContent>
+      </Card>
     </div>
   )
 }
@@ -221,25 +337,42 @@ function ApprovalsTab({ accessToken, currentUsername }: { accessToken: string; c
 
   return (
     <div>
-      <p style={{ color: '#888', fontSize: 13 }}>
+      <p className="text-muted-foreground mb-4 text-sm">
         There's no escalation service in this test setup — this is where a high-risk
-        request (e.g. <code>process_payment</code>) actually gets resolved.
+        request (e.g. <code className="font-mono">process_payment</code>) actually gets resolved.
       </p>
-      <label>Approver role<br />
-        <input value={role} onChange={e => setRole(e.target.value)} />
-      </label>
-      {error && <p style={{ color: '#c00' }}>{error}</p>}
-      {approvals.length === 0 && <p style={{ color: '#888' }}>No pending approvals for this role.</p>}
-      {approvals.map(a => (
-        <div key={a.approval_id} style={{ border: '1px solid #e07b39', borderRadius: 8, padding: 12, marginTop: 10 }}>
-          <div style={{ fontWeight: 600 }}>{a.tool} <span style={{ fontWeight: 400, color: '#888' }}>({a.risk})</span></div>
-          <pre style={{ fontSize: 12, background: '#f5f5f5', padding: 8, borderRadius: 6 }}>{JSON.stringify(a.args, null, 2)}</pre>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button onClick={() => decide(a.approval_id, true)}>Approve</button>
-            <button onClick={() => decide(a.approval_id, false)}>Reject</button>
-          </div>
-        </div>
-      ))}
+
+      <div className="mb-4 flex max-w-xs flex-col gap-2">
+        <Label htmlFor="approver-role">Approver role</Label>
+        <Input id="approver-role" value={role} onChange={e => setRole(e.target.value)} />
+      </div>
+
+      <ErrorLine message={error} />
+
+      {approvals.length === 0 && (
+        <p className="text-muted-foreground text-sm">No pending approvals for this role.</p>
+      )}
+
+      <div className="flex flex-col gap-3">
+        {approvals.map(a => (
+          <Card key={a.approval_id} className="border-warning/40">
+            <CardHeader className="flex-row items-center gap-2">
+              <TriangleAlertIcon className="text-warning size-4" />
+              <CardTitle className="font-mono text-sm">{a.tool}</CardTitle>
+              <Badge variant="warning">{a.risk}</Badge>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              <pre className="bg-muted overflow-x-auto rounded-md p-3 font-mono text-xs">
+                {JSON.stringify(a.args, null, 2)}
+              </pre>
+              <div className="flex gap-2">
+                <Button variant="success" size="sm" onClick={() => decide(a.approval_id, true)}>Approve</Button>
+                <Button variant="destructive" size="sm" onClick={() => decide(a.approval_id, false)}>Reject</Button>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
     </div>
   )
 }
