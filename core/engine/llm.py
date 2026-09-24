@@ -2,6 +2,7 @@
 
 import logging
 
+from core.providers.requesty import RequestyProvider
 import litellm
 
 from config import Settings
@@ -12,6 +13,7 @@ from models.events import TextDeltaEvent, TextDeltaPayload
 from models.messages import ModelMessage
 
 settings = Settings()
+requestyprovider = RequestyProvider(settings=settings)
 
 
 async def stream_llm(

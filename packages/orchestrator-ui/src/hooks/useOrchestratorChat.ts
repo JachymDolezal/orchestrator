@@ -107,101 +107,111 @@ export function useOrchestratorChat({
     const dec = new TextDecoder()
     let buf = '', eventType = '', eventData = '', eventId = ''
 
-    outer: while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += dec.decode(value, { stream: true })
-      const lines = buf.split('\n')
-      buf = lines.pop() ?? ''
+    try {
+      outer: while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += dec.decode(value, { stream: true })
+        const lines = buf.split('\n')
+        buf = lines.pop() ?? ''
 
-      for (const line of lines) {
-        if (line.startsWith('id: '))         eventId = line.slice(4).trim()
-        else if (line.startsWith('event: ')) eventType = line.slice(7).trim()
-        else if (line.startsWith('data: '))  eventData = line.slice(6).trim()
-        else if (line === '' && eventType) {
-          if (eventId) { lastEventIdRef.current = eventId; eventId = '' }
-          const type = eventType
-          const raw  = eventData
-          eventType = ''; eventData = ''
-          const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+        for (const line of lines) {
+          if (line.startsWith('id: '))         eventId = line.slice(4).trim()
+          else if (line.startsWith('event: ')) eventType = line.slice(7).trim()
+          else if (line.startsWith('data: '))  eventData = line.slice(6).trim()
+          else if (line === '' && eventType) {
+            if (eventId) { lastEventIdRef.current = eventId; eventId = '' }
+            const type = eventType
+            const raw  = eventData
+            eventType = ''; eventData = ''
+            const data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
 
-          switch (type) {
-            case 'text_delta': {
-              const text = (data.text as string) ?? ''
-              setItems(prev => {
-                const last = prev[prev.length - 1]
-                if (last?.kind === 'text' && last.role === 'assistant' && (last as TextMessage).streaming)
-                  return [...prev.slice(0, -1), { ...last, content: last.content + text }]
-                return [...prev, { kind: 'text', role: 'assistant', content: text, streaming: true }]
-              })
-              break
+            switch (type) {
+              case 'text_delta': {
+                const text = (data.text as string) ?? ''
+                setItems(prev => {
+                  const last = prev[prev.length - 1]
+                  if (last?.kind === 'text' && last.role === 'assistant' && (last as TextMessage).streaming)
+                    return [...prev.slice(0, -1), { ...last, content: last.content + text }]
+                  return [...prev, { kind: 'text', role: 'assistant', content: text, streaming: true }]
+                })
+                break
+              }
+
+              case 'tool_call.started':
+                setItems(prev => [...prev, {
+                  kind: 'tool_call',
+                  call_id: data.call_id as string,
+                  tool: data.tool as string,
+                  args: (data.args as Record<string, unknown>) ?? {},
+                  done: false,
+                } as ToolCallMessage])
+                break
+
+              case 'tool_call.result':
+                setItems(prev => prev.map(item =>
+                  item.kind === 'tool_call' && item.call_id === data.call_id
+                    ? { ...item, result: typeof data.result === 'string' ? data.result : JSON.stringify(data.result), done: true }
+                    : item
+                ))
+                break
+
+              case 'approval_request.created':
+                setItems(prev => [...prev, {
+                  kind: 'approval',
+                  request_id: data.request_id as string,
+                  tool: data.tool as string,
+                  args: (data.args as Record<string, unknown>) ?? {},
+                  risk: (data.risk as string) ?? 'medium',
+                  approver_role: (data.approver_role as string) ?? '',
+                  state: data.risk === 'high' ? 'waiting_external' : 'pending',
+                } as ApprovalMessage])
+                break
+
+              case 'approval_request.resolved':
+                setItems(prev => prev.map(item =>
+                  item.kind === 'approval' && item.request_id === data.request_id
+                    ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
+                    : item
+                ))
+                break
+
+              case 'session.context_limit':
+                setContextLimitReached(true)
+                break
+
+              case 'session.completed':
+              case 'session.cancelled':
+                setItems(prev => prev.map(item =>
+                  item.kind === 'text' && item.role === 'assistant' && (item as TextMessage).streaming
+                    ? { ...item, streaming: false }
+                    : item
+                ))
+                break outer
+
+              case 'session.awaiting_input':
+                break outer
+
+              case 'error':
+                setItems(prev => [...prev, {
+                  kind: 'text',
+                  role: 'assistant',
+                  content: `Error: ${(data.message as string) ?? 'unknown'}`,
+                  streaming: false,
+                }])
+                break outer
             }
-
-            case 'tool_call.started':
-              setItems(prev => [...prev, {
-                kind: 'tool_call',
-                call_id: data.call_id as string,
-                tool: data.tool as string,
-                args: (data.args as Record<string, unknown>) ?? {},
-                done: false,
-              } as ToolCallMessage])
-              break
-
-            case 'tool_call.result':
-              setItems(prev => prev.map(item =>
-                item.kind === 'tool_call' && item.call_id === data.call_id
-                  ? { ...item, result: typeof data.result === 'string' ? data.result : JSON.stringify(data.result), done: true }
-                  : item
-              ))
-              break
-
-            case 'approval_request.created':
-              setItems(prev => [...prev, {
-                kind: 'approval',
-                request_id: data.request_id as string,
-                tool: data.tool as string,
-                args: (data.args as Record<string, unknown>) ?? {},
-                risk: (data.risk as string) ?? 'medium',
-                approver_role: (data.approver_role as string) ?? '',
-                state: data.risk === 'high' ? 'waiting_external' : 'pending',
-              } as ApprovalMessage])
-              break
-
-            case 'approval_request.resolved':
-              setItems(prev => prev.map(item =>
-                item.kind === 'approval' && item.request_id === data.request_id
-                  ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
-                  : item
-              ))
-              break
-
-            case 'session.context_limit':
-              setContextLimitReached(true)
-              break
-
-            case 'session.completed':
-            case 'session.cancelled':
-              setItems(prev => prev.map(item =>
-                item.kind === 'text' && item.role === 'assistant' && (item as TextMessage).streaming
-                  ? { ...item, streaming: false }
-                  : item
-              ))
-              break outer
-
-            case 'session.awaiting_input':
-              break outer
-
-            case 'error':
-              setItems(prev => [...prev, {
-                kind: 'text',
-                role: 'assistant',
-                content: `Error: ${(data.message as string) ?? 'unknown'}`,
-                streaming: false,
-              }])
-              break outer
           }
         }
       }
+    } finally {
+      // Release the response body however we leave the loop — a terminal
+      // event (`break outer`), an abort, or a parse error. Walking away
+      // without this leaves the socket open: the browser holds it in its
+      // per-origin pool (capped at 6, after which every further request
+      // queues forever) and the server's SSE generator never sees the
+      // disconnect, so it never unsubscribes its queue.
+      try { await reader.cancel() } catch { /* already closed or aborted */ }
     }
   }, [orchestratorUrl, apiKey])
 

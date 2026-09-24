@@ -82,6 +82,7 @@ class Session:
     # ── State helpers ─────────────────────────────────────────────────────────
 
     def set_state(self, state: str) -> None:
+        print(f"---- INFO ----- : state set to: {state}")
         self.state = state
 
     def is_busy(self) -> bool:

@@ -121,88 +121,95 @@ function useOrchestratorChat({
     const reader = streamResp.body.getReader();
     const dec = new TextDecoder();
     let buf = "", eventType = "", eventData = "", eventId = "";
-    outer: while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const lines = buf.split("\n");
-      buf = lines.pop() ?? "";
-      for (const line of lines) {
-        if (line.startsWith("id: ")) eventId = line.slice(4).trim();
-        else if (line.startsWith("event: ")) eventType = line.slice(7).trim();
-        else if (line.startsWith("data: ")) eventData = line.slice(6).trim();
-        else if (line === "" && eventType) {
-          if (eventId) {
-            lastEventIdRef.current = eventId;
-            eventId = "";
-          }
-          const type = eventType;
-          const raw = eventData;
-          eventType = "";
-          eventData = "";
-          const data = raw ? JSON.parse(raw) : {};
-          switch (type) {
-            case "text_delta": {
-              const text = data.text ?? "";
-              setItems((prev) => {
-                const last = prev[prev.length - 1];
-                if (last?.kind === "text" && last.role === "assistant" && last.streaming)
-                  return [...prev.slice(0, -1), { ...last, content: last.content + text }];
-                return [...prev, { kind: "text", role: "assistant", content: text, streaming: true }];
-              });
-              break;
+    try {
+      outer: while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.startsWith("id: ")) eventId = line.slice(4).trim();
+          else if (line.startsWith("event: ")) eventType = line.slice(7).trim();
+          else if (line.startsWith("data: ")) eventData = line.slice(6).trim();
+          else if (line === "" && eventType) {
+            if (eventId) {
+              lastEventIdRef.current = eventId;
+              eventId = "";
             }
-            case "tool_call.started":
-              setItems((prev) => [...prev, {
-                kind: "tool_call",
-                call_id: data.call_id,
-                tool: data.tool,
-                args: data.args ?? {},
-                done: false
-              }]);
-              break;
-            case "tool_call.result":
-              setItems((prev) => prev.map(
-                (item) => item.kind === "tool_call" && item.call_id === data.call_id ? { ...item, result: typeof data.result === "string" ? data.result : JSON.stringify(data.result), done: true } : item
-              ));
-              break;
-            case "approval_request.created":
-              setItems((prev) => [...prev, {
-                kind: "approval",
-                request_id: data.request_id,
-                tool: data.tool,
-                args: data.args ?? {},
-                risk: data.risk ?? "medium",
-                approver_role: data.approver_role ?? "",
-                state: data.risk === "high" ? "waiting_external" : "pending"
-              }]);
-              break;
-            case "approval_request.resolved":
-              setItems((prev) => prev.map(
-                (item) => item.kind === "approval" && item.request_id === data.request_id ? { ...item, state: data.decision === "approved" ? "approved" : "rejected", decided_by: data.decided_by } : item
-              ));
-              break;
-            case "session.context_limit":
-              setContextLimitReached(true);
-              break;
-            case "session.completed":
-            case "session.cancelled":
-              setItems((prev) => prev.map(
-                (item) => item.kind === "text" && item.role === "assistant" && item.streaming ? { ...item, streaming: false } : item
-              ));
-              break outer;
-            case "session.awaiting_input":
-              break outer;
-            case "error":
-              setItems((prev) => [...prev, {
-                kind: "text",
-                role: "assistant",
-                content: `Error: ${data.message ?? "unknown"}`,
-                streaming: false
-              }]);
-              break outer;
+            const type = eventType;
+            const raw = eventData;
+            eventType = "";
+            eventData = "";
+            const data = raw ? JSON.parse(raw) : {};
+            switch (type) {
+              case "text_delta": {
+                const text = data.text ?? "";
+                setItems((prev) => {
+                  const last = prev[prev.length - 1];
+                  if (last?.kind === "text" && last.role === "assistant" && last.streaming)
+                    return [...prev.slice(0, -1), { ...last, content: last.content + text }];
+                  return [...prev, { kind: "text", role: "assistant", content: text, streaming: true }];
+                });
+                break;
+              }
+              case "tool_call.started":
+                setItems((prev) => [...prev, {
+                  kind: "tool_call",
+                  call_id: data.call_id,
+                  tool: data.tool,
+                  args: data.args ?? {},
+                  done: false
+                }]);
+                break;
+              case "tool_call.result":
+                setItems((prev) => prev.map(
+                  (item) => item.kind === "tool_call" && item.call_id === data.call_id ? { ...item, result: typeof data.result === "string" ? data.result : JSON.stringify(data.result), done: true } : item
+                ));
+                break;
+              case "approval_request.created":
+                setItems((prev) => [...prev, {
+                  kind: "approval",
+                  request_id: data.request_id,
+                  tool: data.tool,
+                  args: data.args ?? {},
+                  risk: data.risk ?? "medium",
+                  approver_role: data.approver_role ?? "",
+                  state: data.risk === "high" ? "waiting_external" : "pending"
+                }]);
+                break;
+              case "approval_request.resolved":
+                setItems((prev) => prev.map(
+                  (item) => item.kind === "approval" && item.request_id === data.request_id ? { ...item, state: data.decision === "approved" ? "approved" : "rejected", decided_by: data.decided_by } : item
+                ));
+                break;
+              case "session.context_limit":
+                setContextLimitReached(true);
+                break;
+              case "session.completed":
+              case "session.cancelled":
+                setItems((prev) => prev.map(
+                  (item) => item.kind === "text" && item.role === "assistant" && item.streaming ? { ...item, streaming: false } : item
+                ));
+                break outer;
+              case "session.awaiting_input":
+                break outer;
+              case "error":
+                setItems((prev) => [...prev, {
+                  kind: "text",
+                  role: "assistant",
+                  content: `Error: ${data.message ?? "unknown"}`,
+                  streaming: false
+                }]);
+                break outer;
+            }
           }
         }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
       }
     }
   }, [orchestratorUrl, apiKey]);
