@@ -3,7 +3,6 @@
 import logging
 
 from core.providers.requesty import RequestyProvider
-import litellm
 
 from config import Settings
 
@@ -13,9 +12,10 @@ from models.events import TextDeltaEvent, TextDeltaPayload
 from models.messages import ModelMessage
 
 settings = Settings()
+
 requestyprovider = RequestyProvider(settings=settings)
 
-
+# TODO: make this a normal service and DI not this bullshit
 async def stream_llm(
     session: Session,
     tools: list[dict],
@@ -40,17 +40,8 @@ async def stream_llm(
     log.info("[%s] LLM request — model=%s messages=%d tools=%d",
              session.session_id, model, len(messages), len(tools))
 
-    kwargs: dict = dict(
-        model=model,
-        api_key=settings.LITELLM_API_KEY,
-        messages=messages,
-        tools=tools or None,
-        stream=True,
-    )
-    if settings.LITELLM_BASE_URL:
-        kwargs["api_base"] = settings.LITELLM_BASE_URL
 
-    response = await litellm.acompletion(**kwargs)
+    response = await requestyprovider.acompletion(messages,tools)
 
     text_buffer = ""
     tool_call_map: dict[int, dict] = {}  # streaming index → buffer

@@ -53,7 +53,23 @@ async def resume(session: Session, store) -> None:
     """
     await _loop(session, store)
 
+async def _cancel(session: Session, store) -> None:
+    """Light cancellation: wait for the current tool to finish, then stop cleanly."""
+    if session.plan:
+        current = session.plan.current_step()
+        if current:
+            current.status = "skipped"
+        session.plan.status = "cancelled"
+        await session.emit(PlanCancelledEvent(data=PlanCancelledPayload(
+            plan_id=session.plan.id,
+        )))
 
+    await store.set_state(session.session_id, "cancelled")
+    session.set_state("cancelled")
+    await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
+    await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
+
+# todo refactor this loop to have less indentation and simplify some of the functionality
 async def _loop(session: Session, store) -> None:
     """Core LLM loop shared by run() and resume()."""
     sid = session.session_id
@@ -176,20 +192,3 @@ async def _exhaust_budget(session: Session, store) -> None:
     session.set_state("failed")
     # SessionCompletedEvent as the universal terminal signal for the SSE client
     await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Plan failed.")))
-
-
-async def _cancel(session: Session, store) -> None:
-    """Light cancellation: wait for the current tool to finish, then stop cleanly."""
-    if session.plan:
-        current = session.plan.current_step()
-        if current:
-            current.status = "skipped"
-        session.plan.status = "cancelled"
-        await session.emit(PlanCancelledEvent(data=PlanCancelledPayload(
-            plan_id=session.plan.id,
-        )))
-
-    await store.set_state(session.session_id, "cancelled")
-    session.set_state("cancelled")
-    await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
-    await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
