@@ -13,6 +13,10 @@ import os
 
 import jwt
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 IDENTITY_HEADER = "x-orchestrator-identity"  # Starlette lowercases header names
 _SECRET = os.environ.get("MCP_IDENTITY_SECRET", "")
 _ALGORITHM = "HS256"

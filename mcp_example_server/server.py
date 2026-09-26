@@ -26,6 +26,7 @@ from identity import IdentityError, caller_identity
 
 mcp = FastMCP("invoice-processor")
 
+#todo make some base server a more robust or something so it can be used as a bitswan component or smt
 
 # ── Mocked data store ─────────────────────────────────────────────────────────
 
