@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert'
 import Workspace from './Workspace'
+import { DEV_NO_AUTH } from './devAuth'
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
@@ -16,6 +17,11 @@ function Centered({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const auth = useAuth()
+
+  // Before the OIDC gates: with auth disabled there is no provider to wait on.
+  if (DEV_NO_AUTH) {
+    return <Workspace />
+  }
 
   if (auth.isLoading) {
     return <Centered><p className="text-muted-foreground text-sm">Loading…</p></Centered>

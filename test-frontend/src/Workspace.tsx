@@ -6,6 +6,7 @@ import { LogOutIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { rolesFromToken } from './jwt'
+import { DEV_NO_AUTH, DEV_TOKEN, DEV_USERNAME } from './devAuth'
 import * as api from './api'
 import type { Agent } from './api'
 import Sidebar from './Sidebar'
@@ -17,8 +18,10 @@ const DEFAULT_AGENT_ID = import.meta.env.VITE_ORCHESTRATOR_AGENT_ID
 
 export default function Workspace() {
   const auth = useAuth()
-  const accessToken = auth.user?.access_token ?? ''
-  const username = (auth.user?.profile.preferred_username as string) ?? (auth.user?.profile.sub ?? '')
+  const accessToken = (DEV_NO_AUTH ? DEV_TOKEN : auth.user?.access_token) ?? ''
+  const username = DEV_NO_AUTH
+    ? DEV_USERNAME
+    : (auth.user?.profile.preferred_username as string) ?? (auth.user?.profile.sub ?? '')
   const roles = accessToken ? rolesFromToken(accessToken) : []
   const isAdmin = roles.includes('admin')
 
@@ -72,6 +75,7 @@ export default function Workspace() {
 
   async function handleLogout() {
     chat.clear()
+    if (DEV_NO_AUTH) return  // no OIDC session exists to sign out of
     await auth.removeUser()
     await auth.signoutRedirect()
   }
