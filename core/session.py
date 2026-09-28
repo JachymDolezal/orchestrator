@@ -3,11 +3,21 @@ from typing import Optional
 
 from config import Settings
 from models.events import EventData
-from models.messages import ModelMessage, ToolCallInfo, UIMessage
+from models.messages import ModelMessage, ToolCallInfo
 from models.plan import Plan
+from enum import Enum
 
 _settings = Settings()
 
+class SessionState(str, Enum):
+    active = "active"
+    awaiting_user_confirmation = "awaiting_user_confirmation"
+    awaiting_escalation_approval = "awaiting_escalation_approval"
+    awaiting_input = "awaiting_input"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+    error = "error"
 
 class Session:
 
@@ -23,13 +33,8 @@ class Session:
         self.metadata: dict = {}
 
         self.messages: list[ModelMessage] = []
-        self.ui_messages: list[UIMessage] = []
 
-        # State machine:
-        #   active | awaiting_user_confirmation | awaiting_escalation_approval
-        #   awaiting_input | completed | failed | cancelled | error
-        # TODO change to enum of states
-        self.state: str = "active"
+        self.state: str = SessionState.active
 
         # Set while the engine is paused waiting for user confirmation
         self.pending_tool_call: Optional[ToolCallInfo] = None
@@ -81,7 +86,7 @@ class Session:
 
     # ── State helpers ─────────────────────────────────────────────────────────
 
-    def set_state(self, state: str) -> None:
+    def set_state(self, state: SessionState) -> None:
         print(f"---- INFO ----- : state set to: {state}")
         self.state = state
 
@@ -98,8 +103,7 @@ class Session:
             self.approval_future.cancel()
 
         self.messages = []
-        self.ui_messages = []
-        self.state = "active"
+        self.state = SessionState.active
         self.pending_tool_call = None
         self.approval_future = None
         self.agent_task = None

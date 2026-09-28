@@ -17,6 +17,7 @@ from typing import Optional
 
 import core.engine.loop as engine
 from api.deps import get_store
+from core.session import SessionState
 from models.messages import ModelMessage, Role
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -79,7 +80,7 @@ async def respond_to_approval(
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status}.")
 
     # Persist the decision
-    resolved = await store.resolve_approval(
+    _resolved = await store.resolve_approval(
         approval_id=approval_id,
         approved=body.approved,
         decided_by=body.decided_by,
@@ -124,7 +125,7 @@ async def respond_to_approval(
         msg = ModelMessage(role=Role.tool, content=tool_result, tool_call_id=approval.call_id)
         session.messages.append(msg)
         await store.add_message(session.session_id, msg)
-        session.set_state("active")
+        session.set_state(SessionState.active)
 
         session.agent_task = asyncio.create_task(engine.resume(session, store))
 

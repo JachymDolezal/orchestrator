@@ -224,7 +224,7 @@ orchestrator/
 ├── main.py                  — FastAPI app + lifespan
 ├── config.py                — settings (pydantic-settings, reads .env)
 ├── models/
-│   ├── messages.py          — ModelMessage, UIMessage, Role
+│   ├── messages.py          — ModelMessage, Role
 │   ├── events.py            — SSE event types
 │   └── approvals.py         — ApprovalRecord dataclass
 ├── core/

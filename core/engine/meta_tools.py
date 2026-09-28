@@ -11,7 +11,7 @@ The LLM can call these alongside regular MCP tools:
 import json
 import uuid
 
-from core.session import Session
+from core.session import Session, SessionState
 from models.events import (
     PlanCreatedEvent,
     PlanCreatedPayload,
@@ -210,7 +210,7 @@ async def _start_step(session: Session, args: dict) -> tuple[str, bool]:
 
 async def _ask_user(session: Session, args: dict) -> tuple[str, bool]:
     question = args.get("question", "")
-    session.set_state("awaiting_input")
+    session.set_state(SessionState.awaiting_input)
     await session.emit(SessionAwaitingInputEvent(data=SessionAwaitingInputPayload(
         question=question,
     )))

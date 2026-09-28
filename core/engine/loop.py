@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 from core.engine.llm import stream_llm
 from core.engine.tools import handle_tool
 from core.mcp import client as mcp_client
-from core.session import Session
+from core.session import Session, SessionState
 from models.events import (
     ErrorEvent,
     ErrorPayload,
@@ -65,7 +65,7 @@ async def _cancel(session: Session, store) -> None:
         )))
 
     await store.set_state(session.session_id, "cancelled")
-    session.set_state("cancelled")
+    session.set_state(SessionState.cancelled)
     await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
     await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
 
@@ -131,7 +131,7 @@ async def _loop(session: Session, store) -> None:
                 if session.plan:
                     session.plan.complete()
                 await store.set_state(session.session_id, "completed")
-                session.set_state("completed")
+                session.set_state(SessionState.completed)
                 await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                 return
 
@@ -139,7 +139,7 @@ async def _loop(session: Session, store) -> None:
         if session.plan:
             session.plan.complete()
         await store.set_state(session.session_id, "completed")
-        session.set_state("completed")
+        session.set_state(SessionState.completed)
         await session.emit(SessionContextLimitEvent(data=SessionContextLimitPayload()))
         await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
 
@@ -147,7 +147,7 @@ async def _loop(session: Session, store) -> None:
         raise
     except Exception as e:
         log.exception("[%s] unhandled exception in loop: %s", sid, e)
-        session.set_state("error")
+        session.set_state(SessionState.error)
         await store.set_state(session.session_id, "error")
         await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
     finally:
@@ -189,6 +189,6 @@ async def _exhaust_budget(session: Session, store) -> None:
         )))
 
     await store.set_state(session.session_id, "failed")
-    session.set_state("failed")
+    session.set_state(SessionState.failed)
     # SessionCompletedEvent as the universal terminal signal for the SSE client
     await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Plan failed.")))

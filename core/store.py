@@ -18,7 +18,7 @@ from sqlalchemy import text
 from config import Settings
 from core.session import Session
 from models.agents import AgentRecord
-from models.approvals import ApprovalRecord
+from models.approvals import ApprovalRecord, ApprovalStatus
 from models.messages import ModelMessage, Role
 from models.tool_policy import ToolPolicyRecord
 
@@ -278,9 +278,9 @@ class InMemorySessionStore:
         patched_args: dict | None = None,
     ) -> ApprovalRecord | None:
         record = self._approvals.get(approval_id)
-        if record is None or record.status != "pending":
+        if record is None or record.status != ApprovalStatus.pending:
             return None
-        record.status = "approved" if approved else "rejected"
+        record.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
         record.decided_by = decided_by
         record.patched_args = patched_args
         return record

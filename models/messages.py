@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class Role(str, Enum):
@@ -33,12 +33,3 @@ class ToolCallInfo(BaseModel):
     call_id: str
     tool: str
     args: dict
-
-
-class UIMessage(BaseModel):
-    """Rich display message for the frontend."""
-    id: int
-    role: Role
-    content: str
-    tool_calls: list[ToolCallInfo] = Field(default_factory=list)
-    approval_state: Optional[str] = None

@@ -14,7 +14,7 @@ from config import Settings
 
 log = logging.getLogger(__name__)
 from core.mcp import client as mcp_client
-from core.session import Session
+from core.session import Session, SessionState
 from models.events import (
     ApprovalRequestEvent,
     ApprovalRequestPayload,
@@ -113,7 +113,7 @@ async def _confirm_with_user(
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.approval_future = asyncio.get_running_loop().create_future()
-    session.set_state("awaiting_user_confirmation")
+    session.set_state(SessionState.awaiting_user_confirmation)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
         request_id=request_id,
@@ -128,7 +128,7 @@ async def _confirm_with_user(
 
     session.approval_future = None
     session.pending_tool_call = None
-    session.set_state("active")
+    session.set_state(SessionState.active)
 
     decision = "approved" if outcome["approved"] else "rejected"
     await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
@@ -188,7 +188,7 @@ async def _escalate(
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
     session.approval_future = asyncio.get_running_loop().create_future()
-    session.set_state("awaiting_escalation_approval")
+    session.set_state(SessionState.awaiting_escalation_approval)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
         request_id=approval.id,
@@ -208,7 +208,7 @@ async def _escalate(
     session.approval_future = None
     session.pending_tool_call = None
     session.pending_approval_id = None
-    session.set_state("active")
+    session.set_state(SessionState.active)
 
     await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
         request_id=approval.id,
