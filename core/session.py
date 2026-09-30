@@ -57,8 +57,6 @@ class Session:
         self._event_log: list[EventData] = []
         self._event_counter: int = 0
 
-    # ── SSE pub/sub ───────────────────────────────────────────────────────────
-
     def subscribe(self) -> asyncio.Queue:
         """Register a new SSE client. Returns its dedicated queue."""
         q: asyncio.Queue = asyncio.Queue()
@@ -84,16 +82,12 @@ class Session:
             return []
         return [e for e in self._event_log if int(e.id) > after]
 
-    # ── State helpers ─────────────────────────────────────────────────────────
-
     def set_state(self, state: SessionState) -> None:
         print(f"---- INFO ----- : state set to: {state}")
         self.state = state
 
     def is_busy(self) -> bool:
         return self.agent_task is not None and not self.agent_task.done()
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def reset(self) -> None:
         """Clear conversation state without dropping connected SSE clients."""
