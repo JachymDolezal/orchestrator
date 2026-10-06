@@ -1,0 +1,30 @@
+sequenceDiagram
+    actor User
+    participant FE as Dashboard
+    participant KC as Keycloak
+    participant ORCH as Orchestrator
+    participant DB as Database
+    participant LLM as LLM Provider
+
+    User->>FE: Open app
+    FE->>KC: Authorization Code + PKCE redirect
+    User->>KC: Log in
+    KC-->>FE: access_token (aud=orchestrator-api, realm_access.roles)
+
+    User->>FE: Type first message
+    FE->>ORCH: POST /sessions {agent_id}<br/>Authorization: Bearer access_token
+    ORCH->>ORCH: require_auth() -> AuthContext{user_id, roles}
+    ORCH->>DB: get_agent(agent_id)
+    ORCH->>ORCH: agent.allowed_roles empty, admin, or ∩ roles — else 403
+    ORCH->>DB: create_session(user_id, roles, agent config)
+    ORCH-->>FE: 201 {session_id}
+
+    FE->>ORCH: POST /chat/{session_id}/message {message}
+    ORCH-->>FE: 202 accepted
+    FE->>ORCH: GET /chat/{session_id}/stream (SSE)
+
+    ORCH->>ORCH: list_tools(mcp_servers, roles, store) — role-filtered manifest
+    ORCH->>LLM: stream_llm(messages, tools)
+    LLM-->>ORCH: text chunks
+    ORCH-->>FE: SSE text_delta (x N)
+    ORCH-->>FE: SSE session.completed

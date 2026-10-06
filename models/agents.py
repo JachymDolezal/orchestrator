@@ -15,3 +15,4 @@ class AgentRecord:
     metadata: dict
     created_at: datetime
     updated_at: datetime
+    allowed_roles: list[str] = field(default_factory=list)

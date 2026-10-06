@@ -107,6 +107,10 @@ class SessionAwaitingInputPayload(BaseModel):
     question: str
 
 
+class SessionContextLimitPayload(BaseModel):
+    message: str = "This conversation has reached its context limit. Please start a new chat to continue."
+
+
 # ── Typed events ─────────────────────────────────────────────────────────────
 
 class TextDeltaEvent(EventData):
@@ -186,6 +190,11 @@ class SessionAwaitingInputEvent(EventData):
     data: SessionAwaitingInputPayload
 
 
+class SessionContextLimitEvent(EventData):
+    event: Literal["session.context_limit"] = "session.context_limit"
+    data: SessionContextLimitPayload
+
+
 AnyEvent = Annotated[
     Union[
         TextDeltaEvent,
@@ -203,6 +212,7 @@ AnyEvent = Annotated[
         PlanCancelledEvent,
         SessionCancelledEvent,
         SessionAwaitingInputEvent,
+        SessionContextLimitEvent,
     ],
     Field(discriminator="event"),
 ]

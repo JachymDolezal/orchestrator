@@ -18,8 +18,9 @@ from sqlalchemy import text
 from config import Settings
 from core.session import Session
 from models.agents import AgentRecord
-from models.approvals import ApprovalRecord
+from models.approvals import ApprovalRecord, ApprovalStatus
 from models.messages import ModelMessage, Role
+from models.tool_policy import ToolPolicyRecord
 
 settings = Settings()
 
@@ -32,6 +33,9 @@ class SessionSummary:
     state: str
     created_at: datetime
     message_count: int = 0
+    preview: str = ""
+    updated_at: datetime | None = None
+    user_id: str | None = None
 
 
 # ── Protocol ──────────────────────────────────────────────────────────────────
@@ -45,6 +49,7 @@ class SessionStore(Protocol):
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        allowed_roles: list[str] | None = None,
     ) -> AgentRecord: ...
     async def get_agent(self, agent_id: str) -> AgentRecord | None: ...
     async def list_agents(self) -> list[AgentRecord]: ...
@@ -59,9 +64,11 @@ class SessionStore(Protocol):
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> Session: ...
     async def get_session(self, session_id: str) -> Session | None: ...
-    async def list_sessions(self) -> list[SessionSummary]: ...
+    async def list_sessions(self, user_id: str | None = None) -> list[SessionSummary]: ...
     async def delete_session(self, session_id: str) -> None: ...
     async def add_message(self, session_id: str, message: ModelMessage) -> None: ...
     async def set_state(self, session_id: str, state: str) -> None: ...
@@ -74,6 +81,8 @@ class SessionStore(Protocol):
         risk: str,
         approver_role: str,
         tool_metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> ApprovalRecord: ...
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None: ...
     async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]: ...
@@ -85,6 +94,17 @@ class SessionStore(Protocol):
         patched_args: dict | None = None,
     ) -> ApprovalRecord | None: ...
 
+    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None: ...
+    async def list_tool_role_policies(self) -> list[ToolPolicyRecord]: ...
+    async def set_tool_role_policy(
+        self,
+        tool_name: str,
+        allowed_roles: list[str],
+        approver_role: str,
+        updated_by: str,
+    ) -> ToolPolicyRecord: ...
+    async def delete_tool_role_policy(self, tool_name: str) -> None: ...
+
 
 # ── In-memory store ───────────────────────────────────────────────────────────
 
@@ -95,6 +115,7 @@ class InMemorySessionStore:
         self._created_at: dict[str, datetime] = {}
         self._approvals: dict[str, ApprovalRecord] = {}
         self._agents: dict[str, AgentRecord] = {}
+        self._tool_role_policies: dict[str, ToolPolicyRecord] = {}
 
     # ── Agent CRUD (in-memory) ────────────────────────────────────────────────
 
@@ -105,6 +126,7 @@ class InMemorySessionStore:
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        allowed_roles: list[str] | None = None,
     ) -> AgentRecord:
         agent_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
@@ -115,6 +137,7 @@ class InMemorySessionStore:
             mcp_servers=mcp_servers or [],
             model=model,
             metadata=metadata or {},
+            allowed_roles=allowed_roles or [],
             created_at=now,
             updated_at=now,
         )
@@ -131,7 +154,7 @@ class InMemorySessionStore:
         record = self._agents.get(agent_id)
         if record is None:
             return None
-        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata"}
+        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata", "allowed_roles"}
         for key, value in fields.items():
             if key in allowed:
                 setattr(record, key, value)
@@ -151,6 +174,8 @@ class InMemorySessionStore:
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> Session:
         sid = session_id or str(uuid.uuid4())
         session = Session(sid)
@@ -158,6 +183,8 @@ class InMemorySessionStore:
         session.mcp_servers = mcp_servers or []
         session.model = model
         session.metadata = metadata or {}
+        session.user_id = user_id
+        session.roles = roles or []
         self._sessions[sid] = session
         self._created_at[sid] = datetime.now(timezone.utc)
         return session
@@ -165,16 +192,26 @@ class InMemorySessionStore:
     async def get_session(self, session_id: str) -> Session | None:
         return self._sessions.get(session_id)
 
-    async def list_sessions(self) -> list[SessionSummary]:
-        return [
-            SessionSummary(
+    async def list_sessions(self, user_id: str | None = None) -> list[SessionSummary]:
+        result = []
+        for sid, s in self._sessions.items():
+            if user_id is not None and s.user_id != user_id:
+                continue
+            preview = next(
+                (m.content[:120] for m in s.messages if m.role == Role.user and m.content),
+                "",
+            )
+            result.append(SessionSummary(
                 session_id=sid,
                 state=s.state,
                 created_at=self._created_at[sid],
+                updated_at=self._created_at[sid],
                 message_count=len(s.messages),
-            )
-            for sid, s in self._sessions.items()
-        ]
+                preview=preview,
+                user_id=s.user_id,
+            ))
+        result.sort(key=lambda x: x.updated_at or x.created_at, reverse=True)
+        return result
 
     async def delete_session(self, session_id: str) -> None:
         self._sessions.pop(session_id, None)
@@ -199,6 +236,8 @@ class InMemorySessionStore:
         risk: str,
         approver_role: str,
         tool_metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> ApprovalRecord:
         approval_id = str(uuid.uuid4())
         expires_at = None
@@ -216,6 +255,8 @@ class InMemorySessionStore:
             created_at=datetime.now(timezone.utc),
             expires_at=expires_at,
             tool_metadata=tool_metadata or {},
+            user_id=user_id,
+            roles=roles or [],
         )
         self._approvals[approval_id] = record
         return record
@@ -237,12 +278,40 @@ class InMemorySessionStore:
         patched_args: dict | None = None,
     ) -> ApprovalRecord | None:
         record = self._approvals.get(approval_id)
-        if record is None or record.status != "pending":
+        if record is None or record.status != ApprovalStatus.pending:
             return None
-        record.status = "approved" if approved else "rejected"
+        record.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
         record.decided_by = decided_by
         record.patched_args = patched_args
         return record
+
+    # ── Tool role policy CRUD (in-memory) ─────────────────────────────────────
+
+    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None:
+        return self._tool_role_policies.get(tool_name)
+
+    async def list_tool_role_policies(self) -> list[ToolPolicyRecord]:
+        return list(self._tool_role_policies.values())
+
+    async def set_tool_role_policy(
+        self,
+        tool_name: str,
+        allowed_roles: list[str],
+        approver_role: str,
+        updated_by: str,
+    ) -> ToolPolicyRecord:
+        record = ToolPolicyRecord(
+            tool_name=tool_name,
+            allowed_roles=allowed_roles,
+            approver_role=approver_role,
+            updated_at=datetime.now(timezone.utc),
+            updated_by=updated_by,
+        )
+        self._tool_role_policies[tool_name] = record
+        return record
+
+    async def delete_tool_role_policy(self, tool_name: str) -> None:
+        self._tool_role_policies.pop(tool_name, None)
 
 
 # ── PostgreSQL store ──────────────────────────────────────────────────────────
@@ -272,14 +341,15 @@ class PostgresSessionStore:
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        allowed_roles: list[str] | None = None,
     ) -> AgentRecord:
         agent_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
-                    INSERT INTO agents (id, name, system_prompt, mcp_servers, model, metadata)
-                    VALUES (:id, :name, :system_prompt, :mcp_servers, :model, :metadata)
+                    INSERT INTO agents (id, name, system_prompt, mcp_servers, model, metadata, allowed_roles)
+                    VALUES (:id, :name, :system_prompt, :mcp_servers, :model, :metadata, :allowed_roles)
                 """),
                 {
                     "id": agent_id,
@@ -288,6 +358,7 @@ class PostgresSessionStore:
                     "mcp_servers": json.dumps(mcp_servers or []),
                     "model": model,
                     "metadata": json.dumps(metadata or {}),
+                    "allowed_roles": json.dumps(allowed_roles or []),
                 },
             )
         return AgentRecord(
@@ -297,6 +368,7 @@ class PostgresSessionStore:
             mcp_servers=mcp_servers or [],
             model=model,
             metadata=metadata or {},
+            allowed_roles=allowed_roles or [],
             created_at=now,
             updated_at=now,
         )
@@ -319,11 +391,11 @@ class PostgresSessionStore:
         return [self._row_to_agent(r) for r in records]
 
     async def update_agent(self, agent_id: str, **fields) -> AgentRecord | None:
-        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata"}
+        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata", "allowed_roles"}
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return await self.get_agent(agent_id)
-        json_fields = {"mcp_servers", "metadata"}
+        json_fields = {"mcp_servers", "metadata", "allowed_roles"}
         set_clause = ", ".join(
             f"{k} = :{k}" for k in updates
         ) + ", updated_at = now()"
@@ -342,6 +414,7 @@ class PostgresSessionStore:
             await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": agent_id})
 
     def _row_to_agent(self, r) -> AgentRecord:
+        allowed_roles = r["allowed_roles"] if "allowed_roles" in r.keys() else []
         return AgentRecord(
             id=r["id"],
             name=r["name"],
@@ -349,6 +422,7 @@ class PostgresSessionStore:
             mcp_servers=r["mcp_servers"] if isinstance(r["mcp_servers"], list) else json.loads(r["mcp_servers"]),
             model=r["model"],
             metadata=r["metadata"] if isinstance(r["metadata"], dict) else json.loads(r["metadata"]),
+            allowed_roles=allowed_roles if isinstance(allowed_roles, list) else json.loads(allowed_roles or "[]"),
             created_at=r["created_at"],
             updated_at=r["updated_at"],
         )
@@ -363,13 +437,15 @@ class PostgresSessionStore:
         mcp_servers: list[str] | None = None,
         model: str | None = None,
         metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> Session:
         sid = session_id or str(uuid.uuid4())
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
-                    INSERT INTO sessions (id, state, agent_id, system_prompt, mcp_servers, model, metadata)
-                    VALUES (:id, 'active', :agent_id, :system_prompt, :mcp_servers, :model, :metadata)
+                    INSERT INTO sessions (id, state, agent_id, system_prompt, mcp_servers, model, metadata, user_id, roles)
+                    VALUES (:id, 'active', :agent_id, :system_prompt, :mcp_servers, :model, :metadata, :user_id, :roles)
                 """),
                 {
                     "id": sid,
@@ -378,6 +454,8 @@ class PostgresSessionStore:
                     "mcp_servers": json.dumps(mcp_servers or []),
                     "model": model,
                     "metadata": json.dumps(metadata or {}),
+                    "user_id": user_id,
+                    "roles": json.dumps(roles or []),
                 },
             )
         session = Session(sid)
@@ -385,6 +463,8 @@ class PostgresSessionStore:
         session.mcp_servers = mcp_servers or []
         session.model = model
         session.metadata = metadata or {}
+        session.user_id = user_id
+        session.roles = roles or []
         self._cache[sid] = session
         return session
 
@@ -396,7 +476,7 @@ class PostgresSessionStore:
         # Otherwise load from DB (e.g. after restart)
         async with self._engine.connect() as conn:
             row = await conn.execute(
-                text("SELECT id, state, system_prompt, mcp_servers, model, metadata FROM sessions WHERE id = :id"),
+                text("SELECT id, state, system_prompt, mcp_servers, model, metadata, user_id, roles FROM sessions WHERE id = :id"),
                 {"id": session_id},
             )
             record = row.mappings().first()
@@ -412,26 +492,43 @@ class PostgresSessionStore:
         session.model = record["model"]
         meta = record["metadata"]
         session.metadata = meta if isinstance(meta, dict) else json.loads(meta or "{}")
+        session.user_id = record["user_id"]
+        roles = record["roles"]
+        session.roles = roles if isinstance(roles, list) else json.loads(roles or "[]")
         session.messages = await self._load_messages(session_id)
         self._cache[session_id] = session
         return session
 
-    async def list_sessions(self) -> list[SessionSummary]:
+    async def list_sessions(self, user_id: str | None = None) -> list[SessionSummary]:
+        where_clause = "WHERE s.user_id = :user_id" if user_id is not None else ""
         async with self._engine.connect() as conn:
-            rows = await conn.execute(text("""
-                SELECT s.id, s.state, s.created_at,
-                       COUNT(m.id) AS message_count
-                FROM sessions s
-                LEFT JOIN messages m ON m.session_id = s.id
-                GROUP BY s.id
-                ORDER BY s.created_at DESC
-            """))
+            rows = await conn.execute(
+                text(f"""
+                    SELECT s.id, s.state, s.created_at, s.updated_at, s.user_id,
+                           COUNT(m.id) AS message_count,
+                           (
+                               SELECT content FROM messages
+                               WHERE session_id = s.id AND role = 'user' AND content IS NOT NULL
+                               ORDER BY id LIMIT 1
+                           ) AS preview
+                    FROM sessions s
+                    LEFT JOIN messages m ON m.session_id = s.id
+                    {where_clause}
+                    GROUP BY s.id
+                    ORDER BY s.updated_at DESC NULLS LAST, s.created_at DESC
+                    LIMIT 100
+                """),
+                {"user_id": user_id} if user_id is not None else {},
+            )
         return [
             SessionSummary(
                 session_id=r["id"],
                 state=r["state"],
                 created_at=r["created_at"],
+                updated_at=r["updated_at"],
                 message_count=r["message_count"],
+                preview=r["preview"] or "",
+                user_id=r["user_id"],
             )
             for r in rows.mappings()
         ]
@@ -489,6 +586,8 @@ class PostgresSessionStore:
         risk: str,
         approver_role: str,
         tool_metadata: dict | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
     ) -> ApprovalRecord:
         approval_id = str(uuid.uuid4())
         expires_at = None
@@ -498,9 +597,9 @@ class PostgresSessionStore:
             await conn.execute(
                 text("""
                     INSERT INTO approval_requests
-                        (id, session_id, call_id, tool_name, tool_args, risk, approver_role, expires_at)
+                        (id, session_id, call_id, tool_name, tool_args, risk, approver_role, expires_at, user_id, roles)
                     VALUES
-                        (:id, :session_id, :call_id, :tool_name, :tool_args, :risk, :approver_role, :expires_at)
+                        (:id, :session_id, :call_id, :tool_name, :tool_args, :risk, :approver_role, :expires_at, :user_id, :roles)
                 """),
                 {
                     "id": approval_id,
@@ -511,6 +610,8 @@ class PostgresSessionStore:
                     "risk": risk,
                     "approver_role": approver_role,
                     "expires_at": expires_at,
+                    "user_id": user_id,
+                    "roles": json.dumps(roles or []),
                 },
             )
         return ApprovalRecord(
@@ -525,6 +626,8 @@ class PostgresSessionStore:
             created_at=datetime.now(timezone.utc),
             expires_at=expires_at,
             tool_metadata=tool_metadata or {},
+            user_id=user_id,
+            roles=roles or [],
         )
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
@@ -536,20 +639,7 @@ class PostgresSessionStore:
             record = rows.mappings().first()
         if record is None:
             return None
-        return ApprovalRecord(
-            id=record["id"],
-            session_id=record["session_id"],
-            call_id=record["call_id"],
-            tool_name=record["tool_name"],
-            tool_args=record["tool_args"],
-            risk=record["risk"],
-            approver_role=record["approver_role"],
-            status=record["status"],
-            created_at=record["created_at"],
-            decided_by=record["decided_by"],
-            patched_args=record["patched_args"],
-            expires_at=record["expires_at"],
-        )
+        return self._row_to_approval(record)
 
     async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]:
         async with self._engine.connect() as conn:
@@ -562,16 +652,19 @@ class PostgresSessionStore:
                 {"role": approver_role},
             )
             records = rows.mappings().fetchall()
-        return [
-            ApprovalRecord(
-                id=r["id"], session_id=r["session_id"], call_id=r["call_id"],
-                tool_name=r["tool_name"], tool_args=r["tool_args"], risk=r["risk"],
-                approver_role=r["approver_role"], status=r["status"],
-                created_at=r["created_at"], decided_by=r["decided_by"],
-                patched_args=r["patched_args"], expires_at=r["expires_at"],
-            )
-            for r in records
-        ]
+        return [self._row_to_approval(r) for r in records]
+
+    def _row_to_approval(self, r) -> ApprovalRecord:
+        roles = r["roles"] if "roles" in r.keys() else []
+        return ApprovalRecord(
+            id=r["id"], session_id=r["session_id"], call_id=r["call_id"],
+            tool_name=r["tool_name"], tool_args=r["tool_args"], risk=r["risk"],
+            approver_role=r["approver_role"], status=r["status"],
+            created_at=r["created_at"], decided_by=r["decided_by"],
+            patched_args=r["patched_args"], expires_at=r["expires_at"],
+            user_id=r["user_id"] if "user_id" in r.keys() else None,
+            roles=roles if isinstance(roles, list) else json.loads(roles or "[]"),
+        )
 
     async def resolve_approval(
         self,
@@ -619,3 +712,66 @@ class PostgresSessionStore:
             )
             for r in records
         ]
+
+    # ── Tool role policy CRUD (postgres) ──────────────────────────────────────
+
+    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text("SELECT * FROM tool_role_policies WHERE tool_name = :tool_name"),
+                {"tool_name": tool_name},
+            )
+            record = rows.mappings().first()
+        if record is None:
+            return None
+        return self._row_to_tool_policy(record)
+
+    async def list_tool_role_policies(self) -> list[ToolPolicyRecord]:
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(text("SELECT * FROM tool_role_policies ORDER BY tool_name"))
+            records = rows.mappings().fetchall()
+        return [self._row_to_tool_policy(r) for r in records]
+
+    async def set_tool_role_policy(
+        self,
+        tool_name: str,
+        allowed_roles: list[str],
+        approver_role: str,
+        updated_by: str,
+    ) -> ToolPolicyRecord:
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("""
+                    INSERT INTO tool_role_policies (tool_name, allowed_roles, approver_role, updated_by)
+                    VALUES (:tool_name, :allowed_roles, :approver_role, :updated_by)
+                    ON CONFLICT (tool_name) DO UPDATE SET
+                        allowed_roles = EXCLUDED.allowed_roles,
+                        approver_role = EXCLUDED.approver_role,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = now()
+                """),
+                {
+                    "tool_name": tool_name,
+                    "allowed_roles": json.dumps(allowed_roles),
+                    "approver_role": approver_role,
+                    "updated_by": updated_by,
+                },
+            )
+        return await self.get_tool_role_policy(tool_name)
+
+    async def delete_tool_role_policy(self, tool_name: str) -> None:
+        async with self._engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM tool_role_policies WHERE tool_name = :tool_name"),
+                {"tool_name": tool_name},
+            )
+
+    def _row_to_tool_policy(self, r) -> ToolPolicyRecord:
+        allowed_roles = r["allowed_roles"]
+        return ToolPolicyRecord(
+            tool_name=r["tool_name"],
+            allowed_roles=allowed_roles if isinstance(allowed_roles, list) else json.loads(allowed_roles or "[]"),
+            approver_role=r["approver_role"] or "",
+            updated_at=r["updated_at"],
+            updated_by=r["updated_by"],
+        )

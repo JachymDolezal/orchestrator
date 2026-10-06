@@ -3,31 +3,38 @@ from typing import Optional
 
 from config import Settings
 from models.events import EventData
-from models.messages import ModelMessage, ToolCallInfo, UIMessage
+from models.messages import ModelMessage, ToolCallInfo
 from models.plan import Plan
+from enum import Enum
 
 _settings = Settings()
 
+class SessionState(str, Enum):
+    active = "active"
+    awaiting_user_confirmation = "awaiting_user_confirmation"
+    awaiting_escalation_approval = "awaiting_escalation_approval"
+    awaiting_input = "awaiting_input"
+    completed = "completed"
+    failed = "failed"
+    cancelled = "cancelled"
+    error = "error"
 
 class Session:
 
     def __init__(self, session_id: str):
         self.session_id = session_id
 
-        # Agent configuration (snapshotted at session creation)
+        self.user_id: str | None = None
+        self.roles: list[str] = []
+
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []
         self.model: str | None = None
         self.metadata: dict = {}
 
-        # Message history
         self.messages: list[ModelMessage] = []
-        self.ui_messages: list[UIMessage] = []
 
-        # State machine:
-        #   active | awaiting_user_confirmation | awaiting_escalation_approval
-        #   awaiting_input | completed | failed | cancelled | error
-        self.state: str = "active"
+        self.state: str = SessionState.active
 
         # Set while the engine is paused waiting for user confirmation
         self.pending_tool_call: Optional[ToolCallInfo] = None
@@ -49,8 +56,6 @@ class Session:
         # Event log for Last-Event-ID replay on reconnect
         self._event_log: list[EventData] = []
         self._event_counter: int = 0
-
-    # ── SSE pub/sub ───────────────────────────────────────────────────────────
 
     def subscribe(self) -> asyncio.Queue:
         """Register a new SSE client. Returns its dedicated queue."""
@@ -77,15 +82,12 @@ class Session:
             return []
         return [e for e in self._event_log if int(e.id) > after]
 
-    # ── State helpers ─────────────────────────────────────────────────────────
-
-    def set_state(self, state: str) -> None:
+    def set_state(self, state: SessionState) -> None:
+        print(f"---- INFO ----- : state set to: {state}")
         self.state = state
 
     def is_busy(self) -> bool:
         return self.agent_task is not None and not self.agent_task.done()
-
-    # ── Lifecycle ─────────────────────────────────────────────────────────────
 
     def reset(self) -> None:
         """Clear conversation state without dropping connected SSE clients."""
@@ -95,8 +97,7 @@ class Session:
             self.approval_future.cancel()
 
         self.messages = []
-        self.ui_messages = []
-        self.state = "active"
+        self.state = SessionState.active
         self.pending_tool_call = None
         self.approval_future = None
         self.agent_task = None

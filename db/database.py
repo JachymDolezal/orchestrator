@@ -24,6 +24,7 @@ _CREATE_STATEMENTS = [
         mcp_servers   JSONB       NOT NULL DEFAULT '[]',
         model         TEXT,
         metadata      JSONB       NOT NULL DEFAULT '{}',
+        allowed_roles JSONB       NOT NULL DEFAULT '[]',
         created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
     )
@@ -33,6 +34,8 @@ _CREATE_STATEMENTS = [
         id            TEXT        PRIMARY KEY,
         state         TEXT        NOT NULL DEFAULT 'active',
         agent_id      TEXT        REFERENCES agents(id) ON DELETE SET NULL,
+        user_id       TEXT,
+        roles         JSONB       NOT NULL DEFAULT '[]',
         system_prompt TEXT        NOT NULL DEFAULT '',
         mcp_servers   JSONB       NOT NULL DEFAULT '[]',
         model         TEXT,
@@ -68,6 +71,8 @@ _CREATE_STATEMENTS = [
         status        TEXT        NOT NULL DEFAULT 'pending',
         decided_by    TEXT,
         patched_args  JSONB,
+        user_id       TEXT,
+        roles         JSONB       NOT NULL DEFAULT '[]',
         created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
         expires_at    TIMESTAMPTZ
     )
@@ -80,12 +85,27 @@ _CREATE_STATEMENTS = [
     CREATE INDEX IF NOT EXISTS idx_approvals_role_status
         ON approval_requests (approver_role, status)
     """,
+    """
+    CREATE TABLE IF NOT EXISTS tool_role_policies (
+        tool_name     TEXT        PRIMARY KEY,
+        allowed_roles JSONB       NOT NULL DEFAULT '[]',
+        approver_role TEXT        NOT NULL DEFAULT '',
+        updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_by    TEXT
+    )
+    """,
     # Column migrations — safe to re-run (IF NOT EXISTS)
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS agent_id TEXT REFERENCES agents(id) ON DELETE SET NULL",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS system_prompt TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_servers JSONB NOT NULL DEFAULT '[]'",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model TEXT",
     "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id TEXT",
+    "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'",
+    "ALTER TABLE agents ADD COLUMN IF NOT EXISTS allowed_roles JSONB NOT NULL DEFAULT '[]'",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id)",
+    "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS user_id TEXT",
+    "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'",
 ]
 
 
