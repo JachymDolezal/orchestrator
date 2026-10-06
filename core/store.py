@@ -3,6 +3,11 @@ Session store — abstracts over in-memory and PostgreSQL backends.
 
 InMemorySessionStore  — default, no external dependency
 PostgresSessionStore  — requires DATABASE_URL to be set
+
+
+TODO:
+    - split the stores to separate files to deslopify it
+    - the postgres store should be refactored to reduce loc and also make it less clunky
 """
 
 from __future__ import annotations

@@ -79,19 +79,23 @@ class Engine:
         """Core LLM loop shared by run() and resume()."""
         sid = session.session_id
         try:
+            # TODO: this is not efficient think about some smart tool on demand or search based approaches
             tools, risk_map = await mcp_client.list_tools(session.mcp_servers, roles=session.roles, store=store)
             all_tools = meta_tools.META_TOOL_SCHEMAS + tools
             log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
+            #TODO : have a proper context manager that will be able to jump into the engine, make it user friendly and efficient -> try to optimize token usage too
             for iteration in range(settings.MAX_ITERATIONS):
                 log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
-                text_buffer, tool_call_list, finish_reason = await stream_llm(session, all_tools)
+                # TODO: find if we can have finish_reason enum based on the provider or something because it can be also a problem + its sus
+                text_buffer, tool_call_list, finish_reason = await self.llm.stream_llm(session, all_tools)
                 log.info("[%s] LLM done — finish_reason=%s tool_calls=%d", sid, finish_reason, len(tool_call_list))
 
                 if finish_reason == "tool_calls" and tool_call_list:
                     for tool_call_buffer in tool_call_list:
                         call_id = tool_call_buffer["id"]
                         tool_name = tool_call_buffer["name"]
+                        # todo handle exception
                         tool_args = json.loads(tool_call_buffer.get("arguments") or "{}")
 
                         if tool_name in meta_tools.META_TOOL_NAMES:
@@ -99,10 +103,12 @@ class Engine:
                             stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args)
                             if stop:
                                 log.info("[%s] awaiting_input (ask_user)", sid)
+                                #TODO this is weird thing that can cause some issues we might we need to debug this
                                 await store.set_state(session.session_id, "awaiting_input")
                                 return
                         else:
                             log.info("[%s] tool %s — dispatching", sid, tool_name)
+                            # TODO: we might want to return the reason so we can log it and work with it better
                             is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
 
                             if is_error:
@@ -115,6 +121,7 @@ class Engine:
                                             step_id=failed_step.id,
                                             reason="Tool execution failed.",
                                         )))
+                                # TODO: delete this and have proper context manager
                                 session.failure_budget -= 1
                                 if session.failure_budget <= 0:
                                     log.warning("[%s] failure budget exhausted — requesting summary", sid)

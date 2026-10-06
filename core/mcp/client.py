@@ -11,6 +11,7 @@ from core.mcp import identity
 
 settings = Settings()
 
+# this should be somewhere else I guess
 _POLICY_MARKER = "::policy::"
 _VALID_RISK = {"low", "medium", "high"}
 _DEFAULT_POLICY = {"risk": "medium", "restricted": True}
@@ -51,6 +52,7 @@ def _parse_tool_description(raw: str) -> tuple[str, dict]:
     policy_raw = parts[1].strip().splitlines()[0].strip()
 
     try:
+        # TODO: handle serialization issues
         policy = json.loads(policy_raw)
         if not isinstance(policy, dict):
             raise ValueError("policy must be a JSON object")
@@ -186,6 +188,7 @@ async def call_tool(
     origin = _tool_origin.get(name)
     if origin is None:
         # Fallback: try the first URL in the list (or global default)
+        # TODO: remove this this is unsecure and might be abused
         urls = mcp_urls or [settings.MCP_SERVER_URL]
         origin = urls[0]
 

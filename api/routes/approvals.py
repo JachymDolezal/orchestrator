@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 import core.engine.loop as engine
-from api.deps import get_store
+from api.deps import AuthContext, get_store, require_auth
 from core.session import SessionState
 from models.messages import ModelMessage, Role
 
@@ -30,8 +30,11 @@ class RespondRequest(BaseModel):
 
 
 @router.get("/pending")
-async def list_pending(role: str = "manager", store=Depends(get_store)):
+async def list_pending(role: str = "manager", store=Depends(get_store), auth: AuthContext = Depends(require_auth)):
     """List pending approvals for a given role. Pass ?role=manager (default)."""
+    if not role in auth.roles:
+        raise HTTPException(status_code=403, detail="User does not have said role")
+
     approvals = await store.list_pending_approvals(role)
     return [
         {
