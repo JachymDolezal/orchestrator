@@ -1,19 +1,29 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
+from enum import Enum
 
+
+class ApprovalStatus(str, Enum):
+    pending = "pending"
+    approved = "approved"
+    rejected = "rejected"
+    time_out = "time_out"
 
 @dataclass
 class ApprovalRecord:
     id: str
     session_id: str
-    call_id: str          # tool call ID — needed to build the tool-result message on resume
+    call_id: str
     tool_name: str
     tool_args: dict
     risk: str
     approver_role: str
-    status: str           # pending | approved | rejected | timed_out
+    status: ApprovalStatus
     created_at: datetime
+    # todo refactor and rename him to requestion_user_id
+    user_id: Optional[str] = None
+    roles: list = field(default_factory=list)
     decided_by: Optional[str] = None
     patched_args: Optional[dict] = None
     expires_at: Optional[datetime] = None

@@ -2,12 +2,19 @@
 
 import asyncio
 import json
+import logging
+import os
 
 from core.engine import meta_tools
-from core.engine.llm import stream_llm
+
+from config import Settings
+
+
+log = logging.getLogger(__name__)
+from core.engine.llm import Agent
 from core.engine.tools import handle_tool
 from core.mcp import client as mcp_client
-from core.session import Session
+from core.session import Session, SessionState
 from models.events import (
     ErrorEvent,
     ErrorPayload,
@@ -21,155 +28,172 @@ from models.events import (
     SessionCancelledPayload,
     SessionCompletedEvent,
     SessionCompletedPayload,
+    SessionContextLimitEvent,
+    SessionContextLimitPayload,
 )
 from models.messages import ModelMessage, Role
+from models.plan import PlanStatus
 
-MAX_ITERATIONS = 10
+settings = Settings()
 
+#:TODO make this a normal service
 
-async def run(session: Session, user_message: str, store) -> None:
-    """Entry point: append user message then run the LLM loop."""
-    msg = ModelMessage(role=Role.user, content=user_message)
-    session.messages.append(msg)
-    await store.add_message(session.session_id, msg)
-    await _loop(session, store)
+class Engine:
+    def __init__(self):
+        self.llm = Agent()
 
-
-async def resume(session: Session, store) -> None:
-    """
-    Re-enter the loop after a server restart with a resolved escalation.
-    The tool result was already injected into session.messages and the DB
-    by the /approvals/{id}/respond route before calling this.
-    """
-    await _loop(session, store)
+    async def run(self, session: Session, user_message: str, store) -> None:
+        """Entry point: append user message then run the LLM loop."""
+        msg = ModelMessage(role=Role.user, content=user_message)
+        session.messages.append(msg)
+        await store.add_message(session.session_id, msg)
+        await self._loop(session, store)
 
 
-async def _loop(session: Session, store) -> None:
-    """Core LLM loop shared by run() and resume()."""
-    try:
-        tools, risk_map = await mcp_client.list_tools(session.mcp_servers)
-        all_tools = meta_tools.META_TOOL_SCHEMAS + tools
+    async def resume(self, session: Session, store) -> None:
+        """
+        Re-enter the loop after a server restart with a resolved escalation.
+        The tool result was already injected into session.messages and the DB
+        by the /approvals/{id}/respond route before calling this.
+        """
+        await self._loop(session, store)
 
-        for _ in range(MAX_ITERATIONS):
-            text_buffer, tool_call_list, finish_reason = await stream_llm(session, all_tools)
+    async def _cancel(self, session: Session, store) -> None:
+        """Light cancellation: wait for the current tool to finish, then stop cleanly."""
+        if session.plan:
+            current = session.plan.current_step()
+            if current:
+                current.status = PlanStatus.skipped
+            session.plan.status = PlanStatus.cancelled
+            await session.emit(PlanCancelledEvent(data=PlanCancelledPayload(
+                plan_id=session.plan.id,
+            )))
 
-            if finish_reason == "tool_calls" and tool_call_list:
-                for tool_call_buffer in tool_call_list:
-                    call_id = tool_call_buffer["id"]
-                    tool_name = tool_call_buffer["name"]
-                    tool_args = json.loads(tool_call_buffer.get("arguments") or "{}")
+        await store.set_state(session.session_id, "cancelled")
+        session.set_state(SessionState.cancelled)
+        await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
+        await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
 
-                    if tool_name in meta_tools.META_TOOL_NAMES:
-                        stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args)
-                        if stop:
-                            # ask_user — persist state and wait for next message
-                            await store.set_state(session.session_id, "awaiting_input")
-                            return
-                    else:
-                        is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
+    # todo refactor this loop to have less indentation and simplify some of the functionality
+    async def _loop(self, session: Session, store) -> None:
+        """Core LLM loop shared by run() and resume()."""
+        sid = session.session_id
+        try:
+            tools, risk_map = await mcp_client.list_tools(session.mcp_servers, roles=session.roles, store=store)
+            all_tools = meta_tools.META_TOOL_SCHEMAS + tools
+            log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
-                        if is_error:
-                            if session.plan:
-                                failed_step = session.plan.fail_current()
-                                if failed_step:
-                                    await session.emit(PlanStepFailedEvent(data=PlanStepFailedPayload(
-                                        plan_id=session.plan.id,
-                                        step_id=failed_step.id,
-                                        reason="Tool execution failed.",
-                                    )))
-                            session.failure_budget -= 1
-                            if session.failure_budget <= 0:
-                                await _exhaust_budget(session, store)
+            for iteration in range(settings.MAX_ITERATIONS):
+                log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
+                text_buffer, tool_call_list, finish_reason = await stream_llm(session, all_tools)
+                log.info("[%s] LLM done — finish_reason=%s tool_calls=%d", sid, finish_reason, len(tool_call_list))
+
+                if finish_reason == "tool_calls" and tool_call_list:
+                    for tool_call_buffer in tool_call_list:
+                        call_id = tool_call_buffer["id"]
+                        tool_name = tool_call_buffer["name"]
+                        tool_args = json.loads(tool_call_buffer.get("arguments") or "{}")
+
+                        if tool_name in meta_tools.META_TOOL_NAMES:
+                            log.info("[%s] meta-tool %s", sid, tool_name)
+                            stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args)
+                            if stop:
+                                log.info("[%s] awaiting_input (ask_user)", sid)
+                                await store.set_state(session.session_id, "awaiting_input")
+                                return
+                        else:
+                            log.info("[%s] tool %s — dispatching", sid, tool_name)
+                            is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
+
+                            if is_error:
+                                log.warning("[%s] tool %s failed — budget remaining: %d", sid, tool_name, session.failure_budget - 1)
+                                if session.plan:
+                                    failed_step = session.plan.fail_current()
+                                    if failed_step:
+                                        await session.emit(PlanStepFailedEvent(data=PlanStepFailedPayload(
+                                            plan_id=session.plan.id,
+                                            step_id=failed_step.id,
+                                            reason="Tool execution failed.",
+                                        )))
+                                session.failure_budget -= 1
+                                if session.failure_budget <= 0:
+                                    log.warning("[%s] failure budget exhausted — requesting summary", sid)
+                                    await self._exhaust_budget(session, store)
+                                    return
+
+                            if session.cancel_requested:
+                                log.info("[%s] cancel requested — stopping", sid)
+                                await self._cancel(session, store)
                                 return
 
-                        if session.cancel_requested:
-                            await _cancel(session, store)
-                            return
+                else:
+                    # LLM produced text — normal completion
+                    log.info("[%s] completed — text response, no tool calls", sid)
+                    if text_buffer:
+                        final_msg = ModelMessage(role=Role.assistant, content=text_buffer)
+                        session.messages.append(final_msg)
+                        await store.add_message(session.session_id, final_msg)
+                    if session.plan:
+                        session.plan.complete()
+                    await store.set_state(session.session_id, "completed")
+                    session.set_state(SessionState.completed)
+                    await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
+                    return
 
-            else:
-                # LLM produced text — normal completion
-                if text_buffer:
-                    final_msg = ModelMessage(role=Role.assistant, content=text_buffer)
-                    session.messages.append(final_msg)
-                    await store.add_message(session.session_id, final_msg)
-                if session.plan:
-                    session.plan.complete()
-                await store.set_state(session.session_id, "completed")
-                session.set_state("completed")
-                await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
-                return
+            log.warning("[%s] max iterations (%d) reached", sid, settings.MAX_ITERATIONS)
+            if session.plan:
+                session.plan.complete()
+            await store.set_state(session.session_id, "completed")
+            session.set_state(SessionState.completed)
+            await session.emit(SessionContextLimitEvent(data=SessionContextLimitPayload()))
+            await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
 
-        # Max iterations reached — treat as normal completion
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("[%s] unhandled exception in loop: %s", sid, e)
+            session.set_state(SessionState.error)
+            await store.set_state(session.session_id, "error")
+            await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
+        finally:
+            if session.approval_future and not session.approval_future.done():
+                session.approval_future.cancel()
+
+
+    async def _exhaust_budget(self, session: Session, store) -> None:
+        """
+        Failure budget hit zero. Ask the LLM for a brief summary (no tools),
+        then mark the session as failed.
+        """
         if session.plan:
-            session.plan.complete()
-        await store.set_state(session.session_id, "completed")
-        session.set_state("completed")
-        await session.emit(
-            SessionCompletedEvent(data=SessionCompletedPayload(message="Max iterations reached."))
+            session.plan.status = PlanStatus.failed
+
+        # Inject a system-style prompt so the LLM summarises without calling more tools
+        summary_request = ModelMessage(
+            role=Role.user,
+            content=(
+                "You have reached the maximum number of consecutive tool failures. "
+                "Do not call any more tools. Write a brief summary: which steps succeeded, "
+                "what failed and why, and what the user should try differently."
+            ),
         )
+        session.messages.append(summary_request)
+        await store.add_message(session.session_id, summary_request)
 
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        session.set_state("error")
-        await store.set_state(session.session_id, "error")
-        await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
-    finally:
-        if session.approval_future and not session.approval_future.done():
-            session.approval_future.cancel()
+        # One final LLM generation — no tools so it must produce text
+        text_buffer, _, _ = await self.llm.stream_llm(session, [])
+        if text_buffer:
+            summary_msg = ModelMessage(role=Role.assistant, content=text_buffer)
+            session.messages.append(summary_msg)
+            await store.add_message(session.session_id, summary_msg)
 
+        if session.plan:
+            await session.emit(PlanFailedEvent(data=PlanFailedPayload(
+                plan_id=session.plan.id,
+                message="Maximum failures reached.",
+            )))
 
-async def _exhaust_budget(session: Session, store) -> None:
-    """
-    Failure budget hit zero. Ask the LLM for a brief summary (no tools),
-    then mark the session as failed.
-    """
-    if session.plan:
-        session.plan.status = "failed"
-
-    # Inject a system-style prompt so the LLM summarises without calling more tools
-    summary_request = ModelMessage(
-        role=Role.user,
-        content=(
-            "You have reached the maximum number of consecutive tool failures. "
-            "Do not call any more tools. Write a brief summary: which steps succeeded, "
-            "what failed and why, and what the user should try differently."
-        ),
-    )
-    session.messages.append(summary_request)
-    await store.add_message(session.session_id, summary_request)
-
-    # One final LLM generation — no tools so it must produce text
-    text_buffer, _, _ = await stream_llm(session, [])
-    if text_buffer:
-        summary_msg = ModelMessage(role=Role.assistant, content=text_buffer)
-        session.messages.append(summary_msg)
-        await store.add_message(session.session_id, summary_msg)
-
-    if session.plan:
-        await session.emit(PlanFailedEvent(data=PlanFailedPayload(
-            plan_id=session.plan.id,
-            message="Maximum failures reached.",
-        )))
-
-    await store.set_state(session.session_id, "failed")
-    session.set_state("failed")
-    # SessionCompletedEvent as the universal terminal signal for the SSE client
-    await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Plan failed.")))
-
-
-async def _cancel(session: Session, store) -> None:
-    """Light cancellation: wait for the current tool to finish, then stop cleanly."""
-    if session.plan:
-        current = session.plan.current_step()
-        if current:
-            current.status = "skipped"
-        session.plan.status = "cancelled"
-        await session.emit(PlanCancelledEvent(data=PlanCancelledPayload(
-            plan_id=session.plan.id,
-        )))
-
-    await store.set_state(session.session_id, "cancelled")
-    session.set_state("cancelled")
-    await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
-    await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
+        await store.set_state(session.session_id, "failed")
+        session.set_state(SessionState.failed)
+        # SessionCompletedEvent as the universal terminal signal for the SSE client
+        await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Plan failed.")))

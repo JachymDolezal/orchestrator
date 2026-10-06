@@ -1,4 +1,4 @@
-from models.messages import ModelMessage, Role, ToolCallInfo, UIMessage
+from models.messages import ModelMessage, Role, ToolCallInfo
 from models.events import (
     AnyEvent,
     ApprovalRequestEvent,
@@ -34,5 +34,4 @@ __all__ = [
     "ToolCallResultPayload",
     "ToolCallStartedEvent",
     "ToolCallStartedPayload",
-    "UIMessage",
 ]

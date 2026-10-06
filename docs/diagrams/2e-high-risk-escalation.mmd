@@ -1,0 +1,58 @@
+sequenceDiagram
+    actor User
+    participant FE as Dashboard (chat)
+    participant ORCH as Orchestrator
+    participant DB as Database
+    participant WH as Webhook receiver<br/>(scripts/webhook_approver.py)
+    participant ADM as Dashboard<br/>Admin → Pending approvals
+    actor Approver
+    participant MCP as MCP Server
+    participant LLM as LLM Provider
+
+    LLM-->>ORCH: tool_call(process_payment) — risk=high
+    ORCH-->>FE: SSE tool_call.started
+    ORCH->>ORCH: is_tool_allowed() -> true
+    ORCH->>ORCH: _escalate(): approver_role from MCP ::policy:: docstring
+    Note right of ORCH: tool_role_policies.approver_role<br/>is stored but NOT read here
+    ORCH->>DB: create_approval(..., user_id, roles) — status pending
+    ORCH-->>FE: SSE approval_request.created<br/>{risk: high, approver_role}
+    FE-->>User: ApprovalCard state waiting_external — no buttons
+
+    opt WEBHOOK_URL set (fire-and-forget, errors swallowed)
+        ORCH->>WH: POST {approval_id, session_id, tool, args,<br/>risk, approver_role, policy, created_at}<br/>X-Signature-SHA256 if WEBHOOK_SECRET set
+    end
+
+    alt via webhook receiver
+        Approver->>WH: y / n in terminal
+        WH->>ORCH: POST /approvals/{id}/respond
+    else via dashboard (admin role only — tab hidden otherwise)
+        Approver->>ADM: type approver role filter (default "admin")
+        ADM->>ORCH: GET /approvals/pending?role=…
+        Note right of ADM: process_payment has approver_role finance-manager —<br/>invisible until the filter is changed.<br/>test-finance can't open this tab at all
+        Approver->>ADM: Approve / Reject
+        ADM->>ORCH: POST /approvals/{id}/respond<br/>{approved, decided_by: own username} — no patched_args
+    end
+
+    ORCH->>ORCH: require_auth() only — any authenticated user
+    Note right of ORCH: GAP: no check of caller role vs approver_role,<br/>decided_by taken from request body,<br/>API accepts patched_args (UI never sends it)
+    ORCH->>DB: resolve_approval(decided_by, patched_args)
+
+    alt session future still live
+        ORCH->>ORCH: resolve approval_future
+        ORCH-->>FE: SSE approval_request.resolved {decided_by}
+        ORCH->>MCP: call_tool(patched_args or args)<br/>with ORIGINAL user's identity assertion
+        MCP-->>ORCH: result
+        ORCH-->>FE: SSE tool_call.result
+    else server restarted (no live future)
+        ORCH->>MCP: call_tool with identity from persisted approval record
+        MCP-->>ORCH: result
+        ORCH->>DB: append tool result message
+        ORCH->>ORCH: engine.resume(session)
+    end
+
+    ORCH->>LLM: continue
+    LLM-->>ORCH: final answer
+    ORCH-->>FE: SSE text_delta, session.completed
+
+    Note over User,ORCH: BUG: POST /chat/{id}/confirm is not checked against session state —<br/>during an escalation it resolves the same future with {approved, args},<br/>_escalate then reads outcome["decision"] → KeyError, loop crashes, DB approval stays pending
+    Note over WH,Approver: Planned: separate escalation service, approver SSO login,<br/>service credential + forwarded approver token, role check on /respond

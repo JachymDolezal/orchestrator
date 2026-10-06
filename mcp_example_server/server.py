@@ -20,10 +20,15 @@ Multi-step demo (exercises create_plan + start_step):
       escalation for process_payment
 """
 
-from mcp.server.fastmcp import FastMCP
+import json
+
+from mcp.server.fastmcp import Context, FastMCP
+
+from identity import IdentityError, caller_identity
 
 mcp = FastMCP("invoice-processor")
 
+#todo make some base server a more robust or something so it can be used as a bitswan component or smt
 
 # ── Mocked data store ─────────────────────────────────────────────────────────
 
@@ -60,18 +65,68 @@ _INVOICES: dict[str, dict] = {
     },
 }
 
+_VENDORS: dict[str, dict] = {
+    "Staples Office Supplies": {"iban": "DE89370400440532013000", "bic": "COBADEFFXXX"},
+    "Acme Software Ltd": {"iban": "GB29NWBK60161331926819", "bic": "NWBKGB2LXXX"},
+    "TechPartners Consulting": {"iban": "CZ6508000000192000145399", "bic": "GIBACZPXXXX"},
+}
+
 _PAYMENT_LOG: list[dict] = []
+_BANK_CHANGE_LOG: list[dict] = []
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 @mcp.tool()
-async def list_pending_invoices() -> str:
+async def list_invoices(ctx: Context) -> str:
+    """List all invoices in every status (pending, approved, rejected, paid).
+
+    Call this first to find invoice IDs before using any other invoice tool.
+    Same object-level scoping as list_pending_invoices.
+
+    ::policy::{"risk":"low","restricted":false}
+    """
+    try:
+        user_id, roles = caller_identity(ctx)
+    except IdentityError as e:
+        return json.dumps({"error": f"identity verification failed: {e}"})
+
+    invoices = list(_INVOICES.values())
+    if not ({"manager", "finance-manager", "admin"} & set(roles)):
+        invoices = [inv for inv in invoices if inv["submitted_by"] == user_id]
+
+    return json.dumps([{
+        "id": inv["id"],
+        "link": f"/invoices/{inv['id']}",
+        "vendor": inv["vendor"],
+        "amount": inv["amount"],
+        "currency": inv["currency"],
+        "due_date": inv["due_date"],
+        "status": inv["status"],
+    } for inv in invoices])
+
+
+@mcp.tool()
+async def list_pending_invoices(ctx: Context) -> str:
     """List all invoices currently awaiting review or approval.
 
-    ::policy::{"risk":"low"}
+    Object-level scoping example (§3.8): a caller without a manager/admin
+    role only sees invoices they submitted themselves — everyone else's are
+    hidden even though the tool itself is unrestricted. Real deployments
+    would resolve the caller's identity against an actual ownership column;
+    here it's a direct match against the mock `submitted_by` field.
+
+    ::policy::{"risk":"low","restricted":false}
     """
+    try:
+        user_id, roles = caller_identity(ctx)
+    except IdentityError as e:
+        return f'{{"error": "identity verification failed: {e}"}}'
+
     pending = [inv for inv in _INVOICES.values() if inv["status"] == "pending"]
+    if not ({"manager", "admin"} & set(roles)):
+        pending = [inv for inv in pending if inv["submitted_by"] == user_id]
+
     if not pending:
         return "No pending invoices."
 
@@ -87,7 +142,7 @@ async def list_pending_invoices() -> str:
 async def get_invoice(invoice_id: str) -> str:
     """Get full details for a specific invoice by its ID (e.g. INV-001).
 
-    ::policy::{"risk":"low"}
+    ::policy::{"risk":"low","restricted":false}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -110,7 +165,7 @@ async def approve_invoice(invoice_id: str) -> str:
 
     This does NOT send payment — use process_payment once the invoice is approved.
 
-    ::policy::{"risk":"medium"}
+    ::policy::{"risk":"medium","restricted":true}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -127,7 +182,7 @@ async def approve_invoice(invoice_id: str) -> str:
 async def reject_invoice(invoice_id: str, reason: str) -> str:
     """Reject an invoice and record the reason.
 
-    ::policy::{"risk":"medium"}
+    ::policy::{"risk":"medium","restricted":true}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -148,7 +203,7 @@ async def process_payment(invoice_id: str) -> str:
     Requires manager approval before execution — this action moves money
     and cannot be automatically undone.
 
-    ::policy::{"risk":"high","approver_role":"finance-manager","approval_policy":"payment-authorisation"}
+    ::policy::{"risk":"high","restricted":true,"approver_role":"finance-manager","approval_policy":"payment-authorisation"}
     """
     inv = _INVOICES.get(invoice_id.upper())
     if inv is None:
@@ -171,6 +226,48 @@ async def process_payment(invoice_id: str) -> str:
         f"Payment of ${inv['amount']:,.2f} {inv['currency']} sent to {inv['vendor']}. "
         f"Invoice {invoice_id} marked as paid."
     )
+
+
+@mcp.tool()
+async def update_vendor_bank_details(vendor: str, iban: str, bic: str, reason: str) -> str:
+    """Change the bank account that future payments to a vendor are sent to.
+
+    vendor: exact vendor name as shown on its invoices (e.g. "Acme Software Ltd").
+    iban:   new IBAN, no spaces.
+    bic:    new BIC/SWIFT code.
+    reason: why the change was requested and how it was verified.
+
+    Requires admin approval — a redirected bank account is the most common
+    invoice-fraud vector, and every later payment goes to the new account.
+
+    ::policy::{"risk":"high","restricted":true,"approver_role":"admin"}
+    """
+    record = _VENDORS.get(vendor)
+    if record is None:
+        return json.dumps({
+            "error": f"Vendor '{vendor}' not found",
+            "available": sorted(_VENDORS),
+            "suggestion": "Use the exact vendor name from get_invoice.",
+        })
+
+    iban = iban.replace(" ", "").upper()
+    if not (15 <= len(iban) <= 34 and iban[:2].isalpha() and iban[2:4].isdigit()):
+        return json.dumps({
+            "error": f"'{iban}' is not a valid IBAN",
+            "suggestion": "Ask the user to re-check the IBAN from the vendor's official letter.",
+        })
+
+    old_iban = record["iban"]
+    record["iban"], record["bic"] = iban, bic.upper()
+    _BANK_CHANGE_LOG.append({"vendor": vendor, "old_iban": old_iban, "new_iban": iban, "reason": reason})
+    print(f"[BANK DETAILS CHANGED] {vendor} — ...{old_iban[-4:]} -> ...{iban[-4:]}")
+    return json.dumps({
+        "success": True,
+        "vendor": vendor,
+        "old_iban": f"...{old_iban[-4:]}",
+        "new_iban": f"...{iban[-4:]}",
+        "bic": record["bic"],
+    })
 
 
 if __name__ == "__main__":

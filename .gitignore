@@ -1,5 +1,6 @@
 .env
+.env.test
+.env.testfrontend
 __pycache__/
 *.pyc
 .venv/
-hrmodule

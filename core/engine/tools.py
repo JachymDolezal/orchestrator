@@ -4,14 +4,17 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 
 import httpx
 
 from config import Settings
+
+log = logging.getLogger(__name__)
 from core.mcp import client as mcp_client
-from core.session import Session
+from core.session import Session, SessionState
 from models.events import (
     ApprovalRequestEvent,
     ApprovalRequestPayload,
@@ -55,21 +58,41 @@ async def handle_tool(
     session.messages.append(assistant_msg)
     await store.add_message(session.session_id, assistant_msg)
 
+    sid = session.session_id
+    log.info("[%s] tool=%s risk=%s args=%s", sid, tool_name, risk, json.dumps(tool_args)[:200])
+
     await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
+    if not await mcp_client.is_tool_allowed(tool_name, session.roles, store):
+        log.warning("[%s] tool=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.roles)
+        await _record_tool_result(
+            session, call_id, tool_name,
+            f"Tool '{tool_name}' is not permitted for your role.", store,
+        )
+        return True
+
     if risk == "low":
         try:
-            result = await mcp_client.call_tool(tool_name, tool_args, mcp_urls)
+            result = await mcp_client.call_tool(
+                tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            )
+            log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
             is_error = False
         except Exception as e:
+            log.warning("[%s] tool=%s FAILED: %s", sid, tool_name, e)
             result = f"Tool '{tool_name}' failed: {e}"
             is_error = True
     elif risk == "medium":
-        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, mcp_urls)
+        request_id = str(uuid.uuid4())
+        log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
+        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls)
+        log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
     else:  # high
+        log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
         result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
+        log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
 
     await _record_tool_result(session, call_id, tool_name, result, store)
     return is_error
@@ -81,15 +104,16 @@ async def _confirm_with_user(
     tool_name: str,
     tool_args: dict,
     risk: str,
+    request_id: str,
     mcp_urls: list[str] | None = None,
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.approval_future = asyncio.get_running_loop().create_future()
-    session.set_state("awaiting_user_confirmation")
+    session.set_state(SessionState.awaiting_user_confirmation)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
-        request_id=str(uuid.uuid4()),
+        request_id=request_id,
         tool=tool_name,
         args=tool_args,
         call_id=call_id,
@@ -101,12 +125,28 @@ async def _confirm_with_user(
 
     session.approval_future = None
     session.pending_tool_call = None
-    session.set_state("active")
+    session.set_state(SessionState.active)
+
+    decision = "approved" if outcome["approved"] else "rejected"
+    await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
+        request_id=request_id,
+        decision=decision,
+        decided_by="user",
+    )))
 
     if outcome["approved"]:
         args = outcome["args"] if outcome.get("args") is not None else tool_args
         try:
-            return await mcp_client.call_tool(tool_name, args, mcp_urls), False
+            result = await mcp_client.call_tool(
+                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            )
+            if outcome.get("args") is not None:
+                changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
+                if changed:
+                    original = {k: tool_args[k] for k in changed}
+                    note = f"[User edited args before approving. Original: {json.dumps(original)}. Used: {json.dumps(changed)}]\n"
+                    result = note + result
+            return result, False
         except Exception as e:
             return f"Tool '{tool_name}' failed: {e}", True
     return f"Tool '{tool_name}' was rejected by the user.", False
@@ -138,12 +178,14 @@ async def _escalate(
         risk=risk,
         approver_role=approver_role,
         tool_metadata=policy,
+        user_id=session.user_id,
+        roles=session.roles,
     )
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
     session.approval_future = asyncio.get_running_loop().create_future()
-    session.set_state("awaiting_escalation_approval")
+    session.set_state(SessionState.awaiting_escalation_approval)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
         request_id=approval.id,
@@ -163,7 +205,7 @@ async def _escalate(
     session.approval_future = None
     session.pending_tool_call = None
     session.pending_approval_id = None
-    session.set_state("active")
+    session.set_state(SessionState.active)
 
     await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
         request_id=approval.id,
@@ -174,7 +216,9 @@ async def _escalate(
     if outcome["decision"] == "approved":
         args = outcome.get("patched_args") or tool_args
         try:
-            return await mcp_client.call_tool(tool_name, args, mcp_urls), False
+            return await mcp_client.call_tool(
+                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
+            ), False
         except Exception as e:
             return f"Tool '{tool_name}' failed: {e}", True
     return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False

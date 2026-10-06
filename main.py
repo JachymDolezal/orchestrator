@@ -1,17 +1,58 @@
+import logging
+import os
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+
+logging.basicConfig(
+    level=getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger(__name__)
+
 from fastapi.middleware.cors import CORSMiddleware
+from api.deps import require_auth
 from core.session import Session
 
 from api.routes.agents import router as agents_router
 from api.routes.approvals import router as approvals_router
 from api.routes.chat import router as chat_router
+from api.routes.docs import router as docs_router
+from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
+from api.routes.tool_policies import router as tool_policies_router
 from config import Settings
 
 settings = Settings()
+
+# Fail closed at startup rather than silently accepting every request:
+# either real OIDC is configured, or auth is explicitly (and loudly) disabled.
+if not settings.AUTH_DISABLED and not settings.OIDC_ISSUER_URL:
+    raise RuntimeError(
+        "OIDC_ISSUER_URL is not set and AUTH_DISABLED is not true — "
+        "refusing to start with no way to authenticate requests."
+    )
+
+if settings.AUTH_DISABLED:
+    if settings.HOST_URL not in ("127.0.0.1", "localhost"):
+        raise RuntimeError(
+            f"AUTH_DISABLED=true requires HOST_URL=127.0.0.1 (got {settings.HOST_URL!r}) — "
+            "refusing to bind a non-localhost address with auth disabled."
+        )
+    log.warning(
+        "=" * 70 + "\n"
+        "AUTH IS DISABLED — every request is treated as user_id=%r, roles=%r.\n"
+        "This must never run outside local development.\n" + "=" * 70,
+        settings.AUTH_DISABLED_USER_ID, settings.AUTH_DISABLED_ROLES,
+    )
+
+if not settings.MCP_IDENTITY_SECRET:
+    raise RuntimeError(
+        "MCP_IDENTITY_SECRET is not set — the orchestrator cannot sign "
+        "identity assertions for MCP tool calls without it."
+    )
 
 
 @asynccontextmanager
@@ -34,10 +75,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Orchestrator", lifespan=lifespan)
-app.include_router(agents_router)
-app.include_router(chat_router)
-app.include_router(sessions_router)
-app.include_router(approvals_router)
+
+_auth_dep = [Depends(require_auth)]
+app.include_router(agents_router, dependencies=_auth_dep)
+app.include_router(chat_router, dependencies=_auth_dep)
+app.include_router(sessions_router, dependencies=_auth_dep)
+app.include_router(approvals_router, dependencies=_auth_dep)
+app.include_router(docs_router, dependencies=_auth_dep)
+app.include_router(tool_policies_router, dependencies=_auth_dep)
+app.include_router(packages_router)
 
 app.add_middleware(
     CORSMiddleware,

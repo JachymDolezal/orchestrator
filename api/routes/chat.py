@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import core.engine.loop as engine
-from api.deps import get_session, get_store, require_auth
+from core.engine.loop import Engine
+from api.deps import AuthContext, get_session, get_store, owns_or_admin, require_auth, get_engine
 from core.session import Session
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -21,15 +21,20 @@ class ConfirmRequest(BaseModel):
     args: Optional[dict] = None
 
 
-@router.post("/{session_id}/message", status_code=202, dependencies=[Depends(require_auth)])
+@router.post("/{session_id}/message", status_code=202)
 async def post_message(
     session_id: str,
     body: MessageRequest,
     store=Depends(get_store),
+    engine = Depends(get_engine),
+    auth: AuthContext = Depends(require_auth),
 ):
     session = await store.get_session(session_id)
     if session is None:
-        session = await store.create_session(session_id)
+        session = await store.create_session(session_id, user_id=auth.user_id, roles=auth.roles)
+    elif not owns_or_admin(session.user_id, auth):
+        # Same 404 as api/deps.py::get_session — don't confirm the ID exists.
+        raise HTTPException(status_code=404, detail="Session not found.")
 
     if session.is_busy():
         raise HTTPException(status_code=409, detail="Agent is already running.")
@@ -40,7 +45,7 @@ async def post_message(
     return {"status": "accepted"}
 
 
-@router.get("/{session_id}/stream", dependencies=[Depends(require_auth)])
+@router.get("/{session_id}/stream")
 async def get_stream(request: Request, session: Session = Depends(get_session)):
     last_event_id = request.headers.get("last-event-id")
     q = session.subscribe()
@@ -69,7 +74,7 @@ async def get_stream(request: Request, session: Session = Depends(get_session)):
     )
 
 
-@router.post("/{session_id}/confirm", dependencies=[Depends(require_auth)])
+@router.post("/{session_id}/confirm")
 async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_session)):
     if session.approval_future is None or session.approval_future.done():
         raise HTTPException(status_code=400, detail="No pending approval.")
@@ -78,7 +83,7 @@ async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_sess
     return {"status": "ok"}
 
 
-@router.post("/{session_id}/cancel", dependencies=[Depends(require_auth)])
+@router.post("/{session_id}/cancel")
 async def cancel_session(session: Session = Depends(get_session)):
     """
     Request a light cancellation. The loop finishes the current tool call,

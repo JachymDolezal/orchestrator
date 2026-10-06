@@ -103,6 +103,30 @@ GET    /sessions/{session_id}      — session details + message history
 DELETE /sessions/{session_id}      — delete a session
 ```
 
+### Docs
+```
+GET /docs                    — list available integration docs
+GET /docs/integration        — full integration guide (CLAUDE.md)
+GET /docs/system-prompt      — system prompt writing guide
+GET /docs/ui-components      — shared React component spec
+```
+
+Add `?format=md` to any doc endpoint to get raw markdown instead of JSON.
+These endpoints are designed to be called as tools by a Claude agent that needs to learn how to integrate the orchestrator.
+
+### Packages
+```
+GET /packages                          — list available npm packages
+GET /packages/orchestrator-ui-latest.tgz — download the @bitswan/orchestrator-ui tarball
+```
+
+Install in any frontend app:
+```json
+"@bitswan/orchestrator-ui": "http://localhost:8000/packages/orchestrator-ui-latest.tgz"
+```
+
+No auth required (npm install runs at build time, not in a browser session).
+
 ### Approvals (high-risk escalation)
 ```
 GET  /approvals/pending?role=<role>     — list pending approvals for a role
@@ -200,7 +224,7 @@ orchestrator/
 ├── main.py                  — FastAPI app + lifespan
 ├── config.py                — settings (pydantic-settings, reads .env)
 ├── models/
-│   ├── messages.py          — ModelMessage, UIMessage, Role
+│   ├── messages.py          — ModelMessage, Role
 │   ├── events.py            — SSE event types
 │   └── approvals.py         — ApprovalRecord dataclass
 ├── core/
@@ -235,3 +259,7 @@ orchestrator/
 - [ ] OAuth / Keycloak JWT auth with role-based approval routing
 - [ ] Planning loop with structured plan objects and `plan.*` SSE events
 - [ ] Session & agent management UI
+- [ ] **Native workflow registry** — first-class `POST /workflows` / `GET /workflows` endpoints on the orchestrator itself; workflows stored centrally, auto-injected as tools (`list_workflows`, `get_workflow_instructions`) into every agent session without requiring MCP server changes. Currently implemented as an app-level pattern (see `CLAUDE.md → Workflows`).
+- [ ] **Conversation logging** — persist full interaction traces (user messages, assistant turns, tool calls + args + results, approval decisions, token counts, duration) to a `conversation_logs` table at session completion. Expose `GET /logs`, `GET /logs/{session_id}`, and `GET /logs/export` (NDJSON) for analysis and research use.
+- [x] **Docs endpoint** — `GET /docs/integration` serving the integration guide (CLAUDE.md) as structured JSON/markdown so a Claude agent with only orchestrator API access can discover how to wire up a frontend. Also expose `GET /docs/system-prompt-guide`, `GET /docs/ui-components`.
+- [x] **npm package serving** — `@bitswan/orchestrator-ui` tarball served at `GET /packages/orchestrator-ui-latest.tgz`. Install via `"@bitswan/orchestrator-ui": "http://<orchestrator-host>/packages/orchestrator-ui-latest.tgz"`. Exports: `useOrchestratorChat`, `ApprovalCard`, `ToolCallBadge`, `MarkdownMessage`, `normalizeInternalPath`, and all TypeScript event types.
