@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .venv/
 hrmodule
+test-frontend/node_modules/*
+test-frontend/dist/*
+.env.testfrontend
