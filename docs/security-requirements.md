@@ -6,9 +6,7 @@ and its MCP servers. It came out of a codebase audit + design discussion; read t
 top to bottom if you're picking the work back up cold.
 
 **Scope:** orchestrator core (`api/`, `core/`, `models/`, `db/`) and the MCP server
-contract (`core/mcp/client.py` and any MCP server implementation). The `hrmodule/`
-directory was a throwaway test integration and will be removed — ignore it, don't use
-it as a reference.
+contract (`core/mcp/client.py` and any MCP server implementation).
 
 ---
 
@@ -90,14 +88,14 @@ An audit of the codebase found:
 ## 3. Requirements checklist
 
 ### 3.1 Token verification (`TokenVerifier`)
-- [ ] Replace the static-key check in `api/deps.py::require_auth` with real OIDC
+- [x] Replace the static-key check in `api/deps.py::require_auth` with real OIDC
       validation.
-- [ ] OIDC discovery (`{issuer}/.well-known/openid-configuration`) → fetch/cache JWKS
+- [x] OIDC discovery (`{issuer}/.well-known/openid-configuration`) → fetch/cache JWKS
       per issuer.
-- [ ] Validate signature, `exp`, `nbf`, and an explicit `iss`/`aud` allowlist. Never
+- [x] Validate signature, `exp`, `nbf`, and an explicit `iss`/`aud` allowlist. Never
       disable audience validation for convenience (a past integration in this repo did
       this — don't repeat it).
-- [ ] New config in `config.py::Settings`: `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`,
+- [x] New config in `config.py::Settings`: `OIDC_ISSUER_URL`, `OIDC_AUDIENCE`,
       `OIDC_CLIENT_ID`, `AUTH_PROVIDER`.
 - [ ] Apply the auth dependency globally (router/app level), not opt-in per route —
       a forgotten per-route dependency silently means "unauthenticated," which is the
