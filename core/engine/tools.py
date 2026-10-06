@@ -73,6 +73,7 @@ async def handle_tool(
         )
         return True
 
+    # TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
     if risk == "low":
         try:
             result = await mcp_client.call_tool(
@@ -134,22 +135,27 @@ async def _confirm_with_user(
         decided_by="user",
     )))
 
-    if outcome["approved"]:
-        args = outcome["args"] if outcome.get("args") is not None else tool_args
-        try:
-            result = await mcp_client.call_tool(
-                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
-            )
-            if outcome.get("args") is not None:
-                changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
-                if changed:
-                    original = {k: tool_args[k] for k in changed}
-                    note = f"[User edited args before approving. Original: {json.dumps(original)}. Used: {json.dumps(changed)}]\n"
-                    result = note + result
-            return result, False
-        except Exception as e:
-            return f"Tool '{tool_name}' failed: {e}", True
-    return f"Tool '{tool_name}' was rejected by the user.", False
+    if not "approved" in outcome:
+        return f"Tool '{tool_name}' was rejected by the user.", False
+
+
+    args = outcome["args"] if outcome.get("args") is not None else tool_args
+    try:
+        result = await mcp_client.call_tool(
+            tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
+        )
+        if outcome.get("args") is not None:
+            #TODO: rework this probably
+            changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
+            if changed:
+                original = {k: tool_args[k] for k in changed}
+                # TODO:
+                # fix json dumps err possibility
+                note = f"[User edited args before approving. Original: {json.dumps(original)}. Used: {json.dumps(changed)}]\n"
+                result = note + result
+        return result, False
+    except Exception as e:
+        return f"Tool '{tool_name}' failed: {e}", True
 
 
 async def _escalate(
@@ -160,14 +166,16 @@ async def _escalate(
     risk: str,
     store,
     mcp_urls: list[str] | None = None,
-) -> str:
+) -> tuple[str,bool]:
     """
     High-risk: persist approval request, fire webhook, suspend until
     POST /approvals/{id}/respond resolves the future.
     Restart-safe: if the server restarts, the /respond endpoint injects
     the result directly and relaunches the loop.
     """
+    # mcp client should be handled better
     policy = mcp_client.get_tool_policy(tool_name)
+    # TODO this has to be done via some service that maps the approval of each tool from identity provider
     approver_role = policy.get("approver_role", "")
 
     approval = await store.create_approval(
@@ -213,15 +221,15 @@ async def _escalate(
         decided_by=outcome["decided_by"],
     )))
 
-    if outcome["decision"] == "approved":
-        args = outcome.get("patched_args") or tool_args
-        try:
-            return await mcp_client.call_tool(
-                tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
-            ), False
-        except Exception as e:
-            return f"Tool '{tool_name}' failed: {e}", True
-    return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False
+    if outcome["decision"] != "approved":
+        return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False
+
+    args = outcome.get("patched_args") or tool_args
+    try:
+        return await mcp_client.call_tool(
+            tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles), False
+    except Exception as e:
+        return f"Tool '{tool_name}' failed: {e}", True
 
 
 async def _fire_webhook(
@@ -231,6 +239,7 @@ async def _fire_webhook(
     tool_args: dict,
     policy: dict,
 ) -> None:
+    #TODO: this should cause a log not simple return
     if not settings.WEBHOOK_URL:
         return
 
