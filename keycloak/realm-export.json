@@ -13,6 +13,12 @@
         "composites": { "realm": ["user"] }
       },
       {
+        "name": "finance-manager",
+        "description": "Approves payments (process_payment) — a separate duty from approving invoices",
+        "composite": true,
+        "composites": { "realm": ["user"] }
+      },
+      {
         "name": "admin",
         "description": "Bypasses all tool restrictions — owns tool role policy and agent config",
         "composite": true,
@@ -73,6 +79,17 @@
       "requiredActions": [],
       "credentials": [{ "type": "password", "value": "test-manager", "temporary": false }],
       "realmRoles": ["manager"]
+    },
+    {
+      "username": "test-finance",
+      "enabled": true,
+      "email": "test-finance@example.local",
+      "firstName": "Test",
+      "lastName": "Finance",
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [{ "type": "password", "value": "test-finance", "temporary": false }],
+      "realmRoles": ["finance-manager"]
     },
     {
       "username": "test-user",
