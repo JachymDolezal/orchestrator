@@ -65,9 +65,6 @@ async def handle_tool(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
-    # Execution-time re-check (§3.7) — don't trust that the model only calls
-    # tools it was shown in the (already role-filtered) tool list. This is
-    # the second of the two required enforcement points, not a redundant one.
     if not await mcp_client.is_tool_allowed(tool_name, session.roles, store):
         log.warning("[%s] tool=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.roles)
         await _record_tool_result(

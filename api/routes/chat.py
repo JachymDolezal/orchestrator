@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-import core.engine.loop as engine
-from api.deps import AuthContext, get_session, get_store, owns_or_admin, require_auth
+from core.engine.loop import Engine
+from api.deps import AuthContext, get_session, get_store, owns_or_admin, require_auth, get_engine
 from core.session import Session
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -26,6 +26,7 @@ async def post_message(
     session_id: str,
     body: MessageRequest,
     store=Depends(get_store),
+    engine = Depends(get_engine),
     auth: AuthContext = Depends(require_auth),
 ):
     session = await store.get_session(session_id)

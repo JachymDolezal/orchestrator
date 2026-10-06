@@ -10,6 +10,7 @@ from core.auth.oidc import AuthError, verify_token
 from core.auth.roles import get_roles, is_admin_role
 from core.session import Session
 from core.store import SessionStore
+from core.engine.loop import Engine
 from models.agents import AgentRecord
 
 settings = Settings()
@@ -66,6 +67,9 @@ async def require_auth(
 
 def get_store(request: Request) -> SessionStore:
     return request.app.state.store
+
+def get_engine(request: Request) -> Engine:
+    return Engine()
 
 
 async def get_session(
