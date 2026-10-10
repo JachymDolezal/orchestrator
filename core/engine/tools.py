@@ -177,7 +177,7 @@ async def _escalate(
     policy = mcp_client.get_tool_policy(tool_name)
     # TODO this has to be done via some service that maps the approval of each tool from identity provider
     if policy is None:
-        log.warning("[%s] tool=%s escalated aborted - policy unknown (cache invalidated mid-turn?)",session.session_id,tool_name)
+        log.warning("[%s] tool=%s escalation aborted - policy unknown (cache invalidated mid-turn?)",session.session_id,tool_name)
         return f"Tool '{tool_name}' is not available", True
     approver_role = policy.get("approver_role", "")
 
