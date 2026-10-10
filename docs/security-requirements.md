@@ -139,9 +139,9 @@ An audit of the codebase found:
 - [ ] `api/routes/sessions.py` — scope `list_sessions` / `get_session` /
       `delete_session` to the caller's `user_id`, unless they hold an admin-tier role.
       This closes an active cross-user data leak, not just a hardening item.
-- [ ] Non-owner access to a resource ID returns **404, not 403** — 403 confirms the
+- [x] Non-owner access to a resource ID returns **404, not 403** — 403 confirms the
       resource exists, which is itself information leakage (ID enumeration). Applies to
-      sessions, agents, and any other resource-by-ID route.
+      sessions, agents, and any other resource-by-ID route. Done
 - [ ] `db/database.py` — schema migration for the above.
 
 ### 3.5 Tool metadata declared by the MCP server (small surface, code-owned)

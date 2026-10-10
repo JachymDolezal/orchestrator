@@ -1,0 +1,227 @@
+"""Authorization tests for /agents — agents are admin-managed (security-requirements.md §3.4).
+
+Spec under test:
+  - every /agents route requires a valid token → 401 otherwise
+  - unauthenticated callers get 401 for any agent id, existing or not (no ID enumeration)
+  - any authenticated user may read agents (list / get)
+  - only admins may create / update / delete agents or reload the tool cache → 403 otherwise,
+    and a rejected call has no side effect
+
+Uses the real `require_auth`; only token verification and role lookup are faked.
+
+Run from the repo root:
+    uv run --with pytest python -m pytest tests -v
+"""
+
+import os
+import uuid
+from datetime import datetime, timezone
+
+os.environ.setdefault("LITELLM_API_KEY", "test")
+os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import api.deps as deps
+from api.routes import agents as agents_routes
+from core.auth.oidc import AuthError
+from models.agents import AgentRecord
+
+ADMIN = {"Authorization": "Bearer admin-token"}
+USER = {"Authorization": "Bearer user-token"}
+INVALID = {"Authorization": "Bearer invalid-token"}
+
+_TOKENS = {
+    "admin-token": ({"sub": "admin-1"}, ["admin"]),
+    "user-token": ({"sub": "user-1"}, ["user"]),
+}
+
+
+class FakeStore:
+    """In-memory stand-in for the agent half of SessionStore."""
+
+    def __init__(self):
+        self.agents: dict[str, AgentRecord] = {}
+
+    async def create_agent(self, name, system_prompt="", mcp_servers=None, model=None,
+                           metadata=None, allowed_roles=None):
+        now = datetime.now(timezone.utc)
+        agent = AgentRecord(
+            id=str(uuid.uuid4()), name=name, system_prompt=system_prompt,
+            mcp_servers=mcp_servers or [], model=model, metadata=metadata or {},
+            created_at=now, updated_at=now, allowed_roles=allowed_roles or [],
+        )
+        self.agents[agent.id] = agent
+        return agent
+
+    async def get_agent(self, agent_id):
+        return self.agents.get(agent_id)
+
+    async def list_agents(self):
+        return list(self.agents.values())
+
+    async def update_agent(self, agent_id, **fields):
+        agent = self.agents.get(agent_id)
+        if agent is None:
+            return None
+        for k, v in fields.items():
+            setattr(agent, k, v)
+        return agent
+
+    async def delete_agent(self, agent_id):
+        self.agents.pop(agent_id, None)
+
+
+@pytest.fixture
+def store():
+    return FakeStore()
+
+
+@pytest.fixture
+def reload_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agents_routes.mcp_client, "invalidate_cache", lambda urls=None: calls.append(urls))
+    return calls
+
+
+@pytest.fixture
+def client(store, reload_calls, monkeypatch):
+    monkeypatch.setattr(deps.settings, "AUTH_DISABLED", False)
+
+    async def fake_verify_token(token):
+        if token not in _TOKENS:
+            raise AuthError("invalid token")
+        return _TOKENS[token][0]
+
+    async def fake_get_roles(claims, token):
+        return _TOKENS[token][1]
+
+    monkeypatch.setattr(deps, "verify_token", fake_verify_token)
+    monkeypatch.setattr(deps, "get_roles", fake_get_roles)
+
+    app = FastAPI()
+    app.include_router(agents_routes.router)
+    app.state.store = store
+    return TestClient(app)
+
+
+@pytest.fixture
+def agent(store):
+    import asyncio
+    return asyncio.run(store.create_agent(name="Existing", system_prompt="original"))
+
+
+MISSING_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def _routes(agent_id):
+    return [
+        ("POST", "/agents", {"name": "New"}),
+        ("GET", "/agents", None),
+        ("GET", f"/agents/{agent_id}", None),
+        ("PUT", f"/agents/{agent_id}", {"name": "Renamed"}),
+        ("DELETE", f"/agents/{agent_id}", None),
+        ("POST", "/agents/tools/reload", {}),
+    ]
+
+
+# ── 401: unauthenticated ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("headers", [{}, INVALID], ids=["no-token", "invalid-token"])
+def test_every_route_requires_auth(client, agent, store, reload_calls, headers):
+    for method, path, body in _routes(agent.id):
+        resp = client.request(method, path, json=body, headers=headers)
+        assert resp.status_code == 401, f"{method} {path} → {resp.status_code}"
+
+    assert list(store.agents) == [agent.id]
+    assert store.agents[agent.id].name == "Existing"
+    assert reload_calls == []
+
+
+@pytest.mark.parametrize("method,body", [("GET", None), ("PUT", {"name": "x"}), ("DELETE", None)])
+def test_unauthenticated_cannot_probe_agent_ids(client, agent, method, body):
+    existing = client.request(method, f"/agents/{agent.id}", json=body)
+    missing = client.request(method, f"/agents/{MISSING_ID}", json=body)
+    assert existing.status_code == missing.status_code == 401
+
+
+# ── Reads: any authenticated user ────────────────────────────────────────────
+
+def test_user_can_list_agents(client, agent):
+    resp = client.get("/agents", headers=USER)
+    assert resp.status_code == 200
+    assert [a["agent_id"] for a in resp.json()] == [agent.id]
+
+
+def test_user_can_get_agent(client, agent):
+    resp = client.get(f"/agents/{agent.id}", headers=USER)
+    assert resp.status_code == 200
+    assert resp.json()["agent_id"] == agent.id
+
+
+def test_get_missing_agent_is_404(client):
+    assert client.get(f"/agents/{MISSING_ID}", headers=USER).status_code == 404
+
+
+# ── 403: authenticated non-admin on admin routes ─────────────────────────────
+
+def test_user_cannot_create_agent(client, store):
+    resp = client.post("/agents", json={"name": "Sneaky", "mcp_servers": ["http://evil"]}, headers=USER)
+    assert resp.status_code == 403
+    assert store.agents == {}
+
+
+def test_user_cannot_update_agent(client, agent, store):
+    resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": ["http://evil"]}, headers=USER)
+    assert resp.status_code == 403
+    assert store.agents[agent.id].mcp_servers == []
+
+
+def test_user_cannot_delete_agent(client, agent, store):
+    resp = client.delete(f"/agents/{agent.id}", headers=USER)
+    assert resp.status_code == 403
+    assert agent.id in store.agents
+
+
+def test_user_cannot_reload_tools(client, reload_calls):
+    resp = client.post("/agents/tools/reload", json={}, headers=USER)
+    assert resp.status_code == 403
+    assert reload_calls == []
+
+
+# ── Admin: full access ───────────────────────────────────────────────────────
+
+def test_admin_can_create_agent(client, store):
+    resp = client.post("/agents", json={"name": "New", "allowed_roles": ["hr"]}, headers=ADMIN)
+    assert resp.status_code == 201
+    agent_id = resp.json()["agent_id"]
+    assert store.agents[agent_id].name == "New"
+    assert store.agents[agent_id].allowed_roles == ["hr"]
+
+
+def test_admin_can_update_agent(client, agent, store):
+    resp = client.put(f"/agents/{agent.id}", json={"name": "Renamed"}, headers=ADMIN)
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "Renamed"
+    assert store.agents[agent.id].name == "Renamed"
+    assert store.agents[agent.id].system_prompt == "original"
+
+
+def test_admin_can_delete_agent(client, agent, store):
+    resp = client.delete(f"/agents/{agent.id}", headers=ADMIN)
+    assert resp.status_code == 204
+    assert agent.id not in store.agents
+
+
+def test_admin_can_reload_tools(client, reload_calls):
+    resp = client.post("/agents/tools/reload", json={"mcp_urls": ["http://mcp:8001"]}, headers=ADMIN)
+    assert resp.status_code == 200
+    assert reload_calls == [["http://mcp:8001"]]
+
+
+@pytest.mark.parametrize("method,body", [("PUT", {"name": "x"}), ("DELETE", None)])
+def test_admin_missing_agent_is_404(client, method, body):
+    resp = client.request(method, f"/agents/{MISSING_ID}", json=body, headers=ADMIN)
+    assert resp.status_code == 404

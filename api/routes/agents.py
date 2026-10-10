@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.deps import get_agent, get_store
+from api.deps import get_agent, get_store, require_auth, is_admin
 from core.mcp import client as mcp_client
 from models.agents import AgentRecord
 
@@ -47,7 +47,11 @@ def _agent_response(agent: AgentRecord) -> dict:
 
 
 @router.post("", status_code=201)
-async def create_agent(body: AgentRequest, store=Depends(get_store)):
+async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depends(require_auth)):
+
+    if not is_admin(auth):
+        raise HTTPException(status_code=403, detail="Only admin endpoint")
+
     agent = await store.create_agent(
         name=body.name,
         system_prompt=body.system_prompt,
@@ -60,29 +64,38 @@ async def create_agent(body: AgentRequest, store=Depends(get_store)):
 
 
 @router.get("")
-async def list_agents(store=Depends(get_store)):
+async def list_agents(store=Depends(get_store), _=Depends(require_auth)):
     agents = await store.list_agents()
     return [_agent_response(a) for a in agents]
 
 
 @router.get("/{agent_id}")
-async def get_agent_route(agent: AgentRecord = Depends(get_agent)):
+async def get_agent_route(_=Depends(require_auth), agent: AgentRecord = Depends(get_agent)):
     return _agent_response(agent)
 
 
 @router.put("/{agent_id}")
-async def update_agent(body: AgentUpdateRequest, agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
+async def update_agent(body: AgentUpdateRequest, auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
+    if not is_admin(auth):
+        raise HTTPException(status_code=403, detail="Only admin endpoint")
+
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     updated = await store.update_agent(agent.id, **updates)
     return _agent_response(updated)
 
 
 @router.delete("/{agent_id}", status_code=204)
-async def delete_agent(agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
+async def delete_agent(auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
+    if not is_admin(auth):
+        raise HTTPException(status_code=403, detail="Only admin endpoint")
+
     await store.delete_agent(agent.id)
 
 
 @router.post("/tools/reload")
-async def reload_tools(body: ReloadRequest = ReloadRequest()):
+async def reload_tools(body: ReloadRequest = ReloadRequest(), auth=Depends(require_auth)):
+    if not is_admin(auth):
+        raise HTTPException(status_code=403, detail="Only admin endpoint")
+
     mcp_client.invalidate_cache(body.mcp_urls or None)
     return {"status": "cache invalidated", "mcp_urls": body.mcp_urls or "all"}
