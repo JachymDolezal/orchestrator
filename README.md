@@ -229,7 +229,7 @@ orchestrator/
 │   └── approvals.py         — ApprovalRecord dataclass
 ├── core/
 │   ├── session.py           — Session runtime (pub/sub, state, event log)
-│   ├── store.py             — SessionStore protocol + InMemorySessionStore + PostgresSessionStore
+│   ├── store.py             — SessionStore protocol + PostgresSessionStore
 │   ├── engine/
 │   │   ├── loop.py          — main agentic loop (run / resume after restart)
 │   │   ├── llm.py           — LLM streaming via LiteLLM

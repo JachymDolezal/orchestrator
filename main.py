@@ -63,9 +63,7 @@ async def lifespan(app: FastAPI):
         await store.init()
         print(f"[db] connected to postgres")
     else:
-        from core.store import InMemorySessionStore
-        store = InMemorySessionStore()
-        print("[db] using in-memory store (DATABASE_URL not set)")
+        raise RuntimeError("Databse not configured")
 
     app.state.store = store
     yield

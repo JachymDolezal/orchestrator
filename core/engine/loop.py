@@ -127,12 +127,10 @@ class Engine:
                                     log.warning("[%s] failure budget exhausted — requesting summary", sid)
                                     await self._exhaust_budget(session, store)
                                     return
-
                             if session.cancel_requested:
                                 log.info("[%s] cancel requested — stopping", sid)
                                 await self._cancel(session, store)
                                 return
-
                 else:
                     # LLM produced text — normal completion
                     log.info("[%s] completed — text response, no tool calls", sid)
