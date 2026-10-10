@@ -128,6 +128,10 @@ class Engine:
                                     log.warning("[%s] failure budget exhausted — requesting summary", sid)
                                     await self._exhaust_budget(session, store)
                                     return
+                            else:
+                                # TODO: check if failure budget counts for rejects etc.
+                                session.failure_budget = settings.FAILURE_BUDGET
+
                             if session.cancel_requested:
                                 log.info("[%s] cancel requested — stopping", sid)
                                 await self._cancel(session, store)
