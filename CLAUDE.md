@@ -19,9 +19,10 @@ the orchestrator. Only generate what is listed here.
 1. Understand the app: read its data models and decide what the assistant should do
 2. Generate the MCP server (tools connecting the app's backend to the orchestrator)
 3. Write the system prompt  →  save as docs/agent-system-prompt.md in the app's repo
-4. Register the agent (POST /agents — system prompt + MCP server URL)
-5. Generate the frontend chat component (wired to the orchestrator SSE API)
-6. Update the frontend to create sessions with that agent_id
+4. Register the agent (POST /agents — system prompt + MCP server URL, admin token)
+5. Add a public Keycloak client for the app + PKCE login in its frontend
+6. Generate the frontend chat component (wired to the orchestrator SSE API, sends the user's token)
+7. Update the frontend to create sessions with that agent_id
 ```
 
 **Before writing the system prompt, read [`docs/system-prompt-guide.md`](docs/system-prompt-guide.md).**
@@ -232,9 +233,37 @@ Workflow `body` is plain markdown. Users edit it in the app's Settings UI. The A
 Generate a self-contained React component. Copy it into the existing app's component directory.
 Do not create a separate package. The component must handle all orchestrator communication internally.
 
+### Authentication (Keycloak, Authorization Code + PKCE)
+
+The orchestrator has **no static API key**. Every request carries the logged-in user's own
+Keycloak access token: `Authorization: Bearer {access_token}`. The orchestrator only verifies
+it (signature via JWKS, `iss`, `aud`, `exp`). It never runs a login flow itself.
+
+Never put a secret in a `VITE_*` variable — those are baked into the public JS bundle.
+
+To wire up a new app:
+
+1. **Keycloak client** — add one per app in `keycloak/realm-export.json` (dev) or the
+   Keycloak admin console. Copy the `dashboard` client: `publicClient: true`, standard flow
+   on, `directAccessGrantsEnabled: false`, `pkce.code.challenge.method: S256`, and set
+   `redirectUris` / `webOrigins` to the app's URL.
+   **Keep the `orchestrator-audience` mapper** (`included.custom.audience: orchestrator-api`) —
+   without it the token's `aud` doesn't include the orchestrator and every call returns 401.
+2. **Login in the frontend** — add `react-oidc-context` and wrap the app in `AuthProvider`.
+   Reference config: `test-frontend/src/authConfig.ts` (PKCE is the library's default for a
+   public client).
+3. **Send the token** — the chat component reads `auth.user?.access_token` from `useAuth()`
+   and sends it as the bearer (see the template below). Read it at request time, not once at
+   mount: `oidc-client-ts` silently renews it, and a captured value goes stale after
+   `accessTokenLifespan` (5 min in the dev realm).
+
+For local development without Keycloak, run the orchestrator with `AUTH_DISABLED=true`
+(requires `HOST_URL=127.0.0.1`); any placeholder bearer is then accepted. See
+`test-frontend/.env.example` (`VITE_DEV_NO_AUTH`).
+
 ### API contract
 
-All requests require: `Authorization: Bearer {ORCHESTRATOR_API_KEY}`
+All requests require: `Authorization: Bearer {access_token}` (the user's Keycloak token, see above)
 
 | Action | Method | Path | Body | Response |
 |--------|--------|------|------|----------|
@@ -347,9 +376,9 @@ const handleSummarize = useCallback(async () => {
 ```tsx
 // OrchestratorChat.tsx
 import { useState, useRef } from 'react'
+import { useAuth } from 'react-oidc-context'
 
 const ORCHESTRATOR_URL = import.meta.env.VITE_ORCHESTRATOR_URL ?? 'http://localhost:8000'
-const API_KEY          = import.meta.env.VITE_ORCHESTRATOR_API_KEY ?? ''
 const AGENT_ID         = import.meta.env.VITE_ORCHESTRATOR_AGENT_ID ?? ''
 
 // ── Message types ─────────────────────────────────────────────────────────────
@@ -375,8 +404,10 @@ export default function OrchestratorChat() {
   const [input, setInput]           = useState('')
   const [busy, setBusy]             = useState(false)
   const abortRef                    = useRef<AbortController | null>(null)
+  const auth                        = useAuth()
 
-  const h = { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' }
+  // Rebuilt every render, so each request picks up the silently-renewed token
+  const h = { Authorization: `Bearer ${auth.user?.access_token ?? ''}`, 'Content-Type': 'application/json' }
 
   // ── Session init ───────────────────────────────────────────────────────────
 
@@ -612,19 +643,38 @@ export default function OrchestratorChat() {
 
 ```
 VITE_ORCHESTRATOR_URL=http://localhost:8000
-VITE_ORCHESTRATOR_API_KEY=your-api-key
+VITE_OIDC_ISSUER=http://localhost:8080/realms/orchestrator
+VITE_OIDC_CLIENT_ID=my-app            # the app's public Keycloak client
 VITE_ORCHESTRATOR_AGENT_ID=uuid-from-post-agents
 ```
+
+None of these are secrets — that is the point. There is no `VITE_ORCHESTRATOR_API_KEY`.
 
 ---
 
 ## Agent Registration
 
-After the MCP server is running, register the agent once:
+After the MCP server is running, register the agent once. `/agents` writes require the
+`admin` realm role. Pick the credential by who is calling:
+
+- **A human** — log in to the dashboard as an admin and create the agent in the admin
+  panel (`test-frontend/src/AdminPanel.tsx`). It uses that admin's own PKCE token, so no
+  curl or extra credential is needed.
+- **A script or CI** — use the **client-credentials** grant with a confidential Keycloak
+  client whose service account holds `admin`. The dev realm ships one:
+  `orchestrator-automation` / `dev-automation-secret`. In real deployments, keep the
+  secret in the CI secret store, never in the repo or a frontend.
+
+Never use the password grant: it is disabled on the public `dashboard` client.
 
 ```bash
+TOKEN=$(curl -sf -X POST http://localhost:8080/realms/orchestrator/protocol/openid-connect/token \
+  -d grant_type=client_credentials \
+  -d client_id=orchestrator-automation \
+  -d client_secret="$KC_AUTOMATION_CLIENT_SECRET" | jq -r .access_token)
+
 curl -X POST http://localhost:8000/agents \
-  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "My App Assistant",
@@ -635,6 +685,8 @@ curl -X POST http://localhost:8000/agents \
 # Response: {"agent_id": "uuid-here", ...}
 # Set AGENT_ID in the frontend component to this value.
 ```
+
+A full working example is `scripts/seed_test_frontend.sh`.
 
 ---
 
@@ -673,7 +725,9 @@ Rules:
 ## Orchestrator API Reference
 
 Base URL: configured per deployment (e.g. `http://localhost:8000`)
-Auth: `Authorization: Bearer {API_KEY}` on every request
+Auth: `Authorization: Bearer {access_token}` on every request — a Keycloak access token
+with `aud` containing `orchestrator-api` (user PKCE token from a browser, client-credentials
+token from scripts/CI). See [Authentication](#authentication-keycloak-authorization-code--pkce).
 
 ### Agents
 
@@ -721,12 +775,12 @@ Issues discovered when integrating the orchestrator into real apps.
 ### 1. SSE requires fetch, not EventSource
 
 The browser's native `EventSource` API cannot send custom headers, so
-`Authorization: Bearer {API_KEY}` cannot be attached. Use `fetch` + `ReadableStream` for the
+`Authorization: Bearer {access_token}` cannot be attached. Use `fetch` + `ReadableStream` for the
 `/chat/{session_id}/stream` endpoint:
 
 ```tsx
 const resp = await fetch(`${ORCHESTRATOR_URL}/chat/${sid}/stream`, {
-  headers: { Authorization: `Bearer ${API_KEY}` },
+  headers: { Authorization: `Bearer ${auth.user?.access_token ?? ''}` },
   signal: abortController.signal,
 })
 const reader = resp.body!.getReader()
@@ -734,6 +788,10 @@ const reader = resp.body!.getReader()
 ```
 
 Store the `AbortController` instead of the `EventSource` reference, and call `.abort()` on cancel or clear.
+
+The token is checked only when the stream connects, so an open stream survives token
+expiry. A **reconnect** must read the current `auth.user.access_token`. Don't reuse a value
+captured when the first stream opened, or the reconnect gets a 401 once the token rotates.
 
 ### 2. MCP tools cannot import from the app's backend internals
 
@@ -788,9 +846,11 @@ cd mcp-server && uv run python main.py
 # 2. Start the orchestrator
 cd orchestrator && uv run python main.py
 
-# 3. Register the agent (one-time)
-curl -X POST http://localhost:9000/agents \
-  -H "Authorization: Bearer dev" \
+# 3. Register the agent (one-time) — via the admin panel, or with a
+#    client-credentials token (see "Agent Registration")
+curl -X POST http://localhost:8000/agents \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
   -d '{"name": "HR Assistant", "system_prompt": "...", "mcp_servers": ["http://localhost:8001"]}'
 # → {"agent_id": "abc-123", ...}
 

@@ -189,15 +189,26 @@ evolves with the tools and data model.
 ## Registering the agent with the orchestrator
 
 After the MCP server is running and the system prompt file is written, register the
-agent **once** with a curl call. Save the returned `agent_id` in the app's `.env`.
+agent **once**. Save the returned `agent_id` in the app's `.env`.
+
+`/agents` writes need a Keycloak token with the `admin` realm role. There is no static API key.
+A human can paste the prompt into the dashboard's admin panel. Scripts use the
+client-credentials grant with the `orchestrator-automation` service account, as below. See
+"Agent Registration" in [`CLAUDE.md`](../CLAUDE.md) for when to use which.
 
 ```bash
+# Get a service-account token (client credentials)
+TOKEN=$(curl -sf -X POST http://localhost:8080/realms/orchestrator/protocol/openid-connect/token \
+  -d grant_type=client_credentials \
+  -d client_id=orchestrator-automation \
+  -d client_secret="$KC_AUTOMATION_CLIENT_SECRET" | jq -r .access_token)
+
 # Read the system prompt from file
 SYSTEM_PROMPT=$(cat docs/agent-system-prompt.md)
 
 # Register
 curl -X POST http://localhost:8000/agents \
-  -H "Authorization: Bearer $ORCHESTRATOR_API_KEY" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d "$(jq -n \
     --arg name   "My App Assistant" \
@@ -209,14 +220,15 @@ curl -X POST http://localhost:8000/agents \
 # → set VITE_ORCHESTRATOR_AGENT_ID=uuid-here in your .env
 ```
 
-To update the system prompt after editing the file:
+To update the system prompt after editing the file (tokens live 5 min in the dev realm, so
+fetch a fresh `$TOKEN` as above if it has expired):
 
 ```bash
 SYSTEM_PROMPT=$(cat docs/agent-system-prompt.md)
 AGENT_ID=uuid-here
 
 curl -X PUT http://localhost:8000/agents/$AGENT_ID \
-  -H "Authorization: Bearer $ORCHESTRATOR_API_KEY" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d "$(jq -n --arg prompt "$SYSTEM_PROMPT" '{system_prompt: $prompt}')"
 ```

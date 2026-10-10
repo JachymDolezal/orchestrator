@@ -92,6 +92,17 @@ async def _fetch_tools_from_url(mcp_url: str) -> tuple[list[dict], dict[str, dic
     return litellm_tools, policy_map
 
 
+async def refresh_known_servers(store):
+    """
+    Refreshes the cache of all servers registered in the agents
+    """
+    agents = await store.list_agents()
+    for agent in agents:
+        urls = agent.mcp_servers or [settings.MCP_SERVER_URL]
+        await list_tools(urls)
+
+
+
 async def list_tools(
     mcp_urls: list[str] | None = None,
     roles: list[str] | None = None,
@@ -150,7 +161,12 @@ async def is_tool_allowed(tool_name: str, roles: list[str], store) -> bool:
     """
     if is_admin_role(roles):
         return True
-    if not get_tool_policy(tool_name).get("restricted", True):
+
+    policy = get_tool_policy(tool_name)
+    if policy is None:
+        return False
+
+    if not policy.get("restricted", True):
         return True
     record = await store.get_tool_role_policy(tool_name)
     if record is None:
@@ -158,16 +174,26 @@ async def is_tool_allowed(tool_name: str, roles: list[str], store) -> bool:
     return bool(set(record.allowed_roles) & set(roles))
 
 
-def get_tool_policy(tool_name: str) -> dict:
+async def resolve_tool_policy(tool_name : str, store) -> dict | None:
+    """
+    Handles the tool policy with refresh of cache if not found in the first fetch
+    """
+    declared = get_tool_policy(tool_name)
+
+    if declared is None:
+        await refresh_known_servers(store)
+        return get_tool_policy(tool_name)
+
+    return declared
+
+def get_tool_policy(tool_name: str) -> dict | None:
     """
     Return the full policy dict for a tool.
-    Falls back to a restricted, medium-risk default if the tool is unknown
-    or the cache is cold — an unrecognized tool is never treated as open.
     """
     origin = _tool_origin.get(tool_name)
     if origin is None:
-        return dict(_DEFAULT_POLICY)
-    return _policy_cache.get(origin, {}).get(tool_name, dict(_DEFAULT_POLICY))
+        return None
+    return _policy_cache.get(origin, {}).get(tool_name, None)
 
 
 async def call_tool(

@@ -1,6 +1,6 @@
 # Security Requirements — OAuth2/OIDC + RBAC for Orchestrator Core
 
-Status: **planning — not yet implemented.** This document is a self-contained reference
+Status: **in progress** — the §3 checkboxes track what's done. This document is a self-contained reference
 for implementing real authentication and role-based access control in the orchestrator
 and its MCP servers. It came out of a codebase audit + design discussion; read this doc
 top to bottom if you're picking the work back up cold.
@@ -12,11 +12,15 @@ contract (`core/mcp/client.py` and any MCP server implementation).
 
 ## 1. Current state (why this is needed)
 
+Snapshot from the initial audit, kept for context. Resolved items are marked inline.
+For current progress, see the §3 checkboxes.
+
 An audit of the codebase found:
 
 - **No user identity anywhere.** `api/deps.py::require_auth` checks a single static
   `API_KEY` shared bearer token for the entire app. There's no concept of "who is
-  calling" at any layer.
+  calling" at any layer. **Resolved:** OIDC token verification replaced the static
+  key (§3.1).
 - **No data isolation.** `api/routes/sessions.py::list_sessions` returns every session
   for every caller — no ownership field exists on `Session` or `AgentRecord` to scope by.
 - **No authorization, only approval.** The risk-tiered approval flow in
@@ -31,6 +35,8 @@ An audit of the codebase found:
   the actual resolving user's real roles.
 - **Frontend ships a static secret.** `VITE_ORCHESTRATOR_API_KEY` is baked into the
   browser bundle — visible to any client, and fundamentally can't be per-user.
+  **Resolved:** browsers log in with Auth Code + PKCE, and scripts use client
+  credentials (§3.13).
 
 ---
 
@@ -53,6 +59,11 @@ An audit of the codebase found:
   dashboard, and the orchestrator as its own audience (bearer-only/confidential client,
   or a resource + audience mapper on the dashboard's client scope) so the orchestrator's
   `aud` check confirms a token was actually meant for it.
+- **Machine callers (scripts, CI) use client credentials, never a static key or a
+  user's password.** A separate confidential client (`orchestrator-automation` in the
+  dev realm) has a service account holding the roles it needs, and the same audience
+  mapper. The password grant is disabled on the public dashboard client. Rule: browser =
+  PKCE, server/script = client credentials, static keys nowhere.
 - **Authorization model: RBAC + inline attribute checks — not a policy engine, not
   ReBAC.** Function-level ("can this role call this tool") is plain RBAC, enforced in
   the orchestrator, mapped onto Keycloak roles/composite roles. Object-level ("can this
@@ -254,11 +265,19 @@ An audit of the codebase found:
       or in-memory storage with silent refresh via an httpOnly refresh-token cookie.
 
 ### 3.13 Frontend
-- [ ] Replace the static `VITE_ORCHESTRATOR_API_KEY` baked into the JS bundle with a
+- [x] Replace the static `VITE_ORCHESTRATOR_API_KEY` baked into the JS bundle with a
       real login flow (Keycloak Authorization Code + PKCE), so each browser client gets
       its own token.
-- [ ] `POST /sessions` and all subsequent calls send the user's own token; orchestrator
+- [x] `POST /sessions` and all subsequent calls send the user's own token; orchestrator
       validates per request.
+- [x] Disable the password grant (`directAccessGrantsEnabled`) on the public dashboard
+      client — PKCE is the only way a browser gets a token.
+- [x] Non-browser callers (seed scripts, CI) authenticate with client credentials
+      against a confidential client (`orchestrator-automation`) whose service account
+      holds `admin` — see `scripts/seed_test_frontend.sh`.
+- [x] Integration guide (`CLAUDE.md`) documents PKCE + client credentials instead of the
+      static key.
+- [ ] Every existing host-app frontend (e.g. HR module) migrated off the static key.
 
 ---
 

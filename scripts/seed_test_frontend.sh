@@ -7,11 +7,15 @@ set -euo pipefail
 KC_URL="http://localhost:8080/realms/orchestrator/protocol/openid-connect/token"
 ORCH_URL="http://localhost:8000"
 MCP_URL="http://localhost:8001"
+# Confidential client with an admin-role service account (keycloak/realm-export.json).
+# The fallback matches the dev realm's secret — set the env var for anything else.
+KC_CLIENT_ID="${KC_AUTOMATION_CLIENT_ID:-orchestrator-automation}"
+KC_CLIENT_SECRET="${KC_AUTOMATION_CLIENT_SECRET:-dev-automation-secret}"
 
-echo "Getting test-admin token from Keycloak..."
+echo "Getting service-account token from Keycloak (client credentials)..."
 ADMIN_JWT=$(curl -sf -X POST "$KC_URL" \
-  -d "client_id=dashboard" -d "grant_type=password" \
-  -d "username=test-admin" -d "password=test-admin" \
+  -d "grant_type=client_credentials" \
+  -d "client_id=$KC_CLIENT_ID" -d "client_secret=$KC_CLIENT_SECRET" \
   | python3 -c "import json,sys; print(json.load(sys.stdin)['access_token'])")
 
 echo "Registering agent..."
