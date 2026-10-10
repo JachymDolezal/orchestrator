@@ -73,6 +73,7 @@ class Engine:
         session.set_state(SessionState.cancelled)
         await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
         await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
+        session.cancel_requested = False
 
     # todo refactor this loop to have less indentation and simplify some of the functionality
     async def _loop(self, session: Session, store) -> None:
@@ -132,6 +133,7 @@ class Engine:
                                 await self._cancel(session, store)
                                 return
                 else:
+                    # TODO: handle cancel in all cases of loop not only in tool calling
                     # LLM produced text — normal completion
                     log.info("[%s] completed — text response, no tool calls", sid)
                     if text_buffer:

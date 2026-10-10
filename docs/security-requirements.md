@@ -279,6 +279,42 @@ An audit of the codebase found:
       static key.
 - [ ] Every existing host-app frontend (e.g. HR module) migrated off the static key.
 
+### 3.14 Tool policy cache — unknown tool means deny
+The declared policy (`risk`, `restricted`, `approver_role`) only exists in the
+in-memory cache in `core/mcp/client.py`, filled by `list_tools`. It is empty after a
+restart or `POST /agents/tools/reload`. The old fallback treated a miss as
+`risk: "medium"`, so `PUT /tool-policies` could save a high-risk tool without an
+`approver_role` (§3.6). Rule: a tool we can't resolve is denied, never defaulted.
+
+- [x] `get_tool_policy` returns `None` for an unknown tool or cold cache instead of a
+      medium-risk default.
+- [x] `resolve_tool_policy` refreshes on a miss (`refresh_known_servers` warms every
+      agent's MCP servers) and looks again. `set_tool_policy` returns 404 if the tool
+      is still unknown.
+- [x] `is_tool_allowed` denies an unknown tool.
+- [x] `_escalate` returns an error result (no approval row, no webhook) if the policy
+      disappeared mid-turn.
+- [ ] Test: with an empty cache, `PUT` a high-risk tool with no approver must get 400,
+      not 200.
+- [ ] `is_tool_allowed` checks the admin role before the unknown-tool check, so an
+      admin session can still call an unknown tool. Admin should bypass role checks,
+      not existence checks.
+- [ ] `call_tool` routes an unknown tool to `urls[0]` (the existing TODO). Together
+      with the `medium` default in `handle_tool`'s `risk_map.get`, an unknown name still
+      runs behind only the user's own confirm. Deny instead.
+- [ ] Unknown and forbidden tools should return the same result to the LLM, so the
+      difference can't be used to discover hidden tool names. The reason goes only to
+      the log.
+- [ ] Drift: the check runs only at write time. If an MCP server later changes a tool
+      to `"risk": "high"`, an existing row with no `approver_role` stays. Decide whether
+      reload should flag these rows or escalation should deny them.
+- [ ] Refresh failure: one unreachable MCP server makes `refresh_known_servers` raise
+      and the write returns 500. Fails closed, but blocks policy writes for tools on
+      healthy servers.
+- [ ] Known gap, accepted: with zero agents, `refresh_known_servers` skips
+      `settings.MCP_SERVER_URL`, so tools on the default server (used by agent-less
+      sessions) can't get a policy until an agent exists. Fails closed (404).
+
 ---
 
 ## 4. Security rules to hold the line on
