@@ -73,27 +73,42 @@ async def handle_tool(
         )
         return True
 
-    # TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
-    if risk == "low":
-        try:
-            result = await mcp_client.call_tool(
-                tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
-            )
-            log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
-            is_error = False
-        except Exception as e:
-            log.warning("[%s] tool=%s FAILED: %s", sid, tool_name, e)
-            result = f"Tool '{tool_name}' failed: {e}"
-            is_error = True
-    elif risk == "medium":
-        request_id = str(uuid.uuid4())
-        log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
-        result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls)
-        log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
-    else:  # high
-        log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
-        result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
-        log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
+    #  TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
+    # Refactor this try except to better handle failures
+    try:
+        if risk == "low":
+            try:
+                result = await mcp_client.call_tool(
+                    tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
+                )
+                log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
+                is_error = False
+            except Exception as e:
+                log.warning("[%s] tool=%s FAILED: %s", sid, tool_name, e)
+                result = f"Tool '{tool_name}' failed: {e}"
+                is_error = True
+        elif risk == "medium":
+            request_id = str(uuid.uuid4())
+            log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
+            result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls)
+            log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
+        else:  # high
+            log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
+            result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
+            log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
+    except Exception as e:
+        log.warning(f"s[%s] tool=%s failed to execute - cleaning up",sid,tool_name)
+        session.set_state(SessionState.active)
+        session.approval_future = None
+        session.pending_tool_call = None
+        await _record_tool_result(
+            session,
+            call_id,
+            tool_name,
+            f"Tool {tool_name} was interrupted by an internal error; it is unknown whether it executed.",
+            store
+        )
+        return True
 
     await _record_tool_result(session, call_id, tool_name, result, store)
     return is_error
@@ -122,6 +137,7 @@ async def _confirm_with_user(
         approver_role="user",
     )))
 
+    # waiting for the tool to be handled
     outcome: dict = await session.approval_future
 
     session.approval_future = None
@@ -135,7 +151,7 @@ async def _confirm_with_user(
         decided_by="user",
     )))
 
-    if not "approved" in outcome:
+    if decision == "rejected":
         return f"Tool '{tool_name}' was rejected by the user.", False
 
 
