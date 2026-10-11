@@ -16,7 +16,7 @@ from pydantic import BaseModel
 from typing import Optional
 
 import core.engine.loop as engine
-from api.deps import AuthContext, get_store, require_auth
+from api.deps import AuthContext, get_store, owns_or_admin, require_auth
 from core.session import SessionState
 from models.messages import ModelMessage, Role
 
@@ -52,10 +52,12 @@ async def list_pending(role: str = "manager", store=Depends(get_store), auth: Au
 
 
 @router.get("/{approval_id}")
-async def get_approval(approval_id: str, store=Depends(get_store)):
+async def get_approval(approval_id: str, store=Depends(get_store), auth=Depends(require_auth)):
     approval = await store.get_approval(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
+    if not (owns_or_admin(approval.user_id, auth) or approval.approver_role in auth.roles):
+        raise HTTPException(status_code=403, detail="User is not the approver.")
     return {
         "approval_id": approval.id,
         "session_id": approval.session_id,
@@ -75,12 +77,19 @@ async def respond_to_approval(
     approval_id: str,
     body: RespondRequest,
     store=Depends(get_store),
+    auth=Depends(require_auth),
 ):
     approval = await store.get_approval(approval_id)
+
+
+
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
     if approval.status != "pending":
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status}.")
+
+    if not approval.approver_role in auth.roles:
+        raise HTTPException(status_code=403, detail="User is not the approver.")
 
     # Persist the decision
     _resolved = await store.resolve_approval(
@@ -92,6 +101,7 @@ async def respond_to_approval(
 
     outcome = {
         "decision": "approved" if body.approved else "rejected",
+        # TODO: fix the attribution that manager A can approve manager B in theory
         "decided_by": body.decided_by,
         "patched_args": body.patched_args,
     }
