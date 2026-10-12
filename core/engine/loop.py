@@ -167,8 +167,7 @@ class Engine:
             await store.set_state(session.session_id, "error")
             await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
         finally:
-            if session.approval_future and not session.approval_future.done():
-                session.approval_future.cancel()
+            session.approval_record_cancel()
 
 
     async def _exhaust_budget(self, session: Session, store) -> None:

@@ -76,10 +76,14 @@ async def get_stream(request: Request, session: Session = Depends(get_session)):
 
 @router.post("/{session_id}/confirm")
 async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_session)):
-    if session.approval_future is None or session.approval_future.done():
+    if (
+        session.approval_record is None
+        or session.approval_record.future is None
+        or session.approval_record.future.done()
+    ):
         raise HTTPException(status_code=400, detail="No pending approval.")
 
-    session.approval_future.set_result({"approved": body.approved, "args": body.args})
+    session.approval_set_result({"approved": body.approved, "args": body.args})
     return {"status": "ok"}
 
 

@@ -1,6 +1,7 @@
 """Tool execution — risk checking, approval gating, result recording."""
 
 import asyncio
+from asyncio.events import get_running_loop
 import hashlib
 import hmac
 import json
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 import httpx
 
 from config import Settings
+from models.approvals import ApprovalRecord
 
 log = logging.getLogger(__name__)
 from core.mcp import client as mcp_client
@@ -99,7 +101,8 @@ async def handle_tool(
     except Exception as e:
         log.warning(f"s[%s] tool=%s failed to execute - cleaning up",sid,tool_name)
         session.set_state(SessionState.active)
-        session.approval_future = None
+        if session.approval_record:
+            session.approval_record.future = None
         session.pending_tool_call = None
         await _record_tool_result(
             session,
@@ -125,7 +128,11 @@ async def _confirm_with_user(
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
-    session.approval_future = asyncio.get_running_loop().create_future()
+    if session.approval_record:
+        session.create_approval_future(
+            request_id=request_id,
+            risk=risk,
+            future=asyncio.get_running_loop().create_future())
     session.set_state(SessionState.awaiting_user_confirmation)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
@@ -138,9 +145,12 @@ async def _confirm_with_user(
     )))
 
     # waiting for the tool to be handled
-    outcome: dict = await session.approval_future
+    if session.approval_record and session.approval_record.future:
+        outcome: dict = await session.approval_record.future
+        session.approval_record.future = None
+    else:
+        outcome = {}
 
-    session.approval_future = None
     session.pending_tool_call = None
     session.set_state(SessionState.active)
 
@@ -211,7 +221,8 @@ async def _escalate(
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
-    session.approval_future = asyncio.get_running_loop().create_future()
+    if session.approval_record:
+        session.approval_record.future = asyncio.get_running_loop().create_future()
     session.set_state(SessionState.awaiting_escalation_approval)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
@@ -227,9 +238,11 @@ async def _escalate(
         approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
-    outcome: dict = await session.approval_future
-
-    session.approval_future = None
+    if session.approval_record and session.approval_record.future:
+        outcome: dict = await session.approval_record.future
+        session.approval_record.future = None
+    else:
+        outcome = {}
     session.pending_tool_call = None
     session.pending_approval_id = None
     session.set_state(SessionState.active)

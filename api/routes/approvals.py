@@ -15,8 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 
-import core.engine.loop as engine
-from api.deps import AuthContext, get_store, owns_or_admin, require_auth
+from api.deps import AuthContext, get_store, owns_or_admin, require_auth, get_engine
 from core.session import SessionState
 from models.messages import ModelMessage, Role
 
@@ -25,7 +24,7 @@ router = APIRouter(prefix="/approvals", tags=["approvals"])
 
 class RespondRequest(BaseModel):
     approved: bool
-    decided_by: str          # identifier of the approver (user, bot name, etc.)
+    decided_by: Optional[str]          # identifier of the approver (user, bot name, etc.)
     patched_args: Optional[dict] = None  # optionally override the tool arguments
 
 
@@ -78,6 +77,7 @@ async def respond_to_approval(
     body: RespondRequest,
     store=Depends(get_store),
     auth=Depends(require_auth),
+    engine=Depends(get_engine),
 ):
     approval = await store.get_approval(approval_id)
 
@@ -91,18 +91,18 @@ async def respond_to_approval(
     if not approval.approver_role in auth.roles:
         raise HTTPException(status_code=403, detail="User is not the approver.")
 
+    decided_by=auth.user_id
     # Persist the decision
     _resolved = await store.resolve_approval(
         approval_id=approval_id,
         approved=body.approved,
-        decided_by=body.decided_by,
+        decided_by=decided_by,
         patched_args=body.patched_args,
     )
 
     outcome = {
         "decision": "approved" if body.approved else "rejected",
-        # TODO: fix the attribution that manager A can approve manager B in theory
-        "decided_by": body.decided_by,
+        "decided_by": decided_by,
         "patched_args": body.patched_args,
     }
 
@@ -111,16 +111,16 @@ async def respond_to_approval(
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
 
-    if session.approval_future and not session.approval_future.done():
+    if session.approval_record:
         # Normal path: server is still running, engine is suspended on the future
-        session.approval_future.set_result(outcome)
+        session.approval_set_result(outcome)
     else:
         # Restart path: server restarted, no live future.
         # Inject the tool result directly into history and relaunch the loop.
         tool_result = (
             f"Tool '{approval.tool_name}' executed successfully."
             if body.approved
-            else f"Tool '{approval.tool_name}' was rejected by {body.decided_by}."
+            else f"Tool '{approval.tool_name}' was rejected by {decided_by}."
         )
         if body.approved:
             from core.mcp import client as mcp_client
