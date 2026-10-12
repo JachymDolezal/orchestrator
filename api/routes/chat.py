@@ -80,6 +80,7 @@ async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_sess
         session.approval_record is None
         or session.approval_record.future is None
         or session.approval_record.future.done()
+        or session.approval_record.risk != "medium"
     ):
         raise HTTPException(status_code=400, detail="No pending approval.")
 

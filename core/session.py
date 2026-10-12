@@ -78,7 +78,7 @@ class Session:
             self.approval_record.future=future
 
     def approval_set_result(self, result: dict):
-        if self.approval_record and self.approval_record.future:
+        if self.approval_record and self.approval_record.future and not self.approval_record.future.done():
             self.approval_record.future.set_result(result)
 
     def approval_record_cancel(self):

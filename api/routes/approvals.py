@@ -91,6 +91,14 @@ async def respond_to_approval(
     if not approval.approver_role in auth.roles:
         raise HTTPException(status_code=403, detail="User is not the approver.")
 
+    session = await store.get_session(approval.session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found.")
+
+    record = session.approval_record
+    if record is not None and (record.request_id != approval_id or record.risk != "high"):
+        raise HTTPException(status_code=409, detail="Approval is not the session's pending escalation.")
+
     decided_by=auth.user_id
     # Persist the decision
     _resolved = await store.resolve_approval(
@@ -106,12 +114,7 @@ async def respond_to_approval(
         "patched_args": body.patched_args,
     }
 
-    # Get the session — it may or may not still be in memory
-    session = await store.get_session(approval.session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found.")
-
-    if session.approval_record:
+    if record is not None:
         # Normal path: server is still running, engine is suspended on the future
         session.approval_set_result(outcome)
     else:

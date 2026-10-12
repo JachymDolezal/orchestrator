@@ -102,7 +102,7 @@ async def handle_tool(
         log.warning(f"s[%s] tool=%s failed to execute - cleaning up",sid,tool_name)
         session.set_state(SessionState.active)
         if session.approval_record:
-            session.approval_record.future = None
+            session.approval_record = None
         session.pending_tool_call = None
         await _record_tool_result(
             session,
@@ -147,7 +147,7 @@ async def _confirm_with_user(
     # waiting for the tool to be handled
     if session.approval_record and session.approval_record.future:
         outcome: dict = await session.approval_record.future
-        session.approval_record.future = None
+        session.approval_record = None
     else:
         outcome = {}
 
@@ -222,7 +222,11 @@ async def _escalate(
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
     if session.approval_record:
-        session.approval_record.future = asyncio.get_running_loop().create_future()
+        session.create_approval_future(
+            request_id=approval.id,
+            risk=risk,
+            future=asyncio.get_running_loop().create_future()
+        )
     session.set_state(SessionState.awaiting_escalation_approval)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
