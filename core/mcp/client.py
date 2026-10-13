@@ -9,243 +9,250 @@ from config import Settings
 from core.auth.roles import is_admin_role
 from core.mcp import identity
 
-settings = Settings()
-
-# this should be somewhere else I guess
-_POLICY_MARKER = "::policy::"
-_VALID_RISK = {"low", "medium", "high"}
-_DEFAULT_POLICY = {"risk": "medium", "restricted": True}
-
-# Per-URL caches. Keys are MCP server base URLs.
-_tools_cache: dict[str, list[dict]] = {}        # mcp_url → litellm tool list
-_policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
-# Routing map: which server handles which tool (populated by list_tools)
-_tool_origin: dict[str, str] = {}               # tool_name → mcp_url
 
 
-def _parse_tool_description(raw: str) -> tuple[str, dict]:
-    """
-    Split a tool description into (llm_visible_description, policy_dict).
+class MCPClient:
 
-    Tools embed their policy inline — this is the *only* role-related config
-    that lives in MCP server code (see docs/security-requirements.md §3.5/§3.6):
+    def __init__(self):
 
-        Does the useful thing.
+        self.settings = Settings()
 
-        ::policy::{"risk":"high","approver_role":"manager","restricted":false}
+        # this should be somewhere else I guess
+        self._POLICY_MARKER = "::policy::"
+        self._VALID_RISK = {"low", "medium", "high"}
+        self._DEFAULT_POLICY = {"risk": "medium", "restricted": True}
 
-    The ::policy:: line is stripped so the LLM only sees the human description.
-
-    risk: low | medium | high — approval-workflow tier, unchanged meaning.
-    restricted: bool — false means usable by any authenticated caller with no
-      further config. true means the orchestrator's role policy (§3.6) must
-      have an explicit allowed_roles entry before anyone can see or call it.
-      Fails closed: missing marker, malformed JSON, a missing `restricted`
-      key, or a non-boolean value (e.g. the string "false") all default to
-      restricted=True. Only an explicit JSON `false` opts out.
-    """
-    if _POLICY_MARKER not in raw:
-        return raw.strip(), dict(_DEFAULT_POLICY)
-
-    parts = raw.split(_POLICY_MARKER, 1)
-    description = parts[0].strip()
-    policy_raw = parts[1].strip().splitlines()[0].strip()
-
-    try:
-        # TODO: handle serialization issues
-        policy = json.loads(policy_raw)
-        if not isinstance(policy, dict):
-            raise ValueError("policy must be a JSON object")
-    except (json.JSONDecodeError, ValueError):
-        policy = {}
-
-    if policy.get("risk") not in _VALID_RISK:
-        policy["risk"] = "medium"
-    if not isinstance(policy.get("restricted"), bool):
-        policy["restricted"] = True
-
-    return description, policy
-
-
-async def _fetch_tools_from_url(mcp_url: str) -> tuple[list[dict], dict[str, dict]]:
-    """Fetch and parse tools from a single MCP server URL. Returns (tools, policy_map)."""
-    async with streamablehttp_client(f"{mcp_url}/mcp") as (read, write, _):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            result = await session.list_tools()
-
-    policy_map: dict[str, dict] = {}
-    litellm_tools: list[dict] = []
-
-    for t in result.tools:
-        description, policy = _parse_tool_description(t.description or "")
-        policy_map[t.name] = policy
-        litellm_tools.append({
-            "type": "function",
-            "function": {
-                "name": t.name,
-                "description": description,
-                "parameters": t.inputSchema,
-            },
-        })
-
-    return litellm_tools, policy_map
-
-
-async def refresh_known_servers(store):
-    """
-    Refreshes the cache of all servers registered in the agents
-    """
-    agents = await store.list_agents()
-    for agent in agents:
-        urls = agent.mcp_servers or [settings.MCP_SERVER_URL]
-        await list_tools(urls)
+        # Per-URL caches. Keys are MCP server base URLs.
+        self._tools_cache: dict[str, list[dict]] = {}        # mcp_url → litellm tool list
+        self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
+        # Routing map: which server handles which tool (populated by list_tools)
+        self._tool_origin: dict[str, str] = {}               # tool_name → mcp_url
 
 
 
-async def list_tools(
-    mcp_urls: list[str] | None = None,
-    roles: list[str] | None = None,
-    store=None,
-) -> tuple[list[dict], dict[str, str]]:
-    """
-    Fetch the tool manifest from one or more MCP servers.
+    def _parse_tool_description(self, raw: str) -> tuple[str, dict]:
+        """
+        Split a tool description into (llm_visible_description, policy_dict).
 
-    mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
-    Results are cached per URL. Returns merged (litellm-compatible tools, risk_map).
+        Tools embed their policy inline — this is the *only* role-related config
+        that lives in MCP server code (see docs/security-requirements.md §3.5/§3.6):
 
-    roles/store: when both are given, the returned tool list is filtered to
-    what `roles` may actually call (see is_tool_allowed) — this is the
-    "don't even show the LLM a tool it can't use" half of §3.7's two-place
-    enforcement; core/engine/tools.py::handle_tool re-checks at execution
-    time regardless. Callers driving a real LLM turn must always pass both;
-    omitting them returns the unfiltered manifest (e.g. admin tooling that
-    wants the full list).
-    """
-    urls = mcp_urls or [settings.MCP_SERVER_URL]
+            Does the useful thing.
 
-    merged_tools: list[dict] = []
-    merged_risk: dict[str, str] = {}
+            ::policy::{"risk":"high","approver_role":"manager","restricted":false}
 
-    for url in urls:
-        if url not in _tools_cache:
-            tools, policy_map = await _fetch_tools_from_url(url)
-            _tools_cache[url] = tools
-            _policy_cache[url] = policy_map
+        The ::policy:: line is stripped so the LLM only sees the human description.
 
-        for tool in _tools_cache[url]:
-            tool_name = tool["function"]["name"]
-            _tool_origin[tool_name] = url
+        risk: low | medium | high — approval-workflow tier, unchanged meaning.
+        restricted: bool — false means usable by any authenticated caller with no
+          further config. true means the orchestrator's role policy (§3.6) must
+          have an explicit allowed_roles entry before anyone can see or call it.
+          Fails closed: missing marker, malformed JSON, a missing `restricted`
+          key, or a non-boolean value (e.g. the string "false") all default to
+          restricted=True. Only an explicit JSON `false` opts out.
+        """
+        if self._POLICY_MARKER not in raw:
+            return raw.strip(), dict(self._DEFAULT_POLICY)
 
-        merged_tools.extend(_tools_cache[url])
-        for name, policy in _policy_cache[url].items():
-            merged_risk[name] = policy["risk"]
+        parts = raw.split(self._POLICY_MARKER, 1)
+        description = parts[0].strip()
+        policy_raw = parts[1].strip().splitlines()[0].strip()
 
-    if roles is None or store is None:
-        return merged_tools, merged_risk
+        try:
+            # TODO: handle serialization issues
+            policy = json.loads(policy_raw)
+            if not isinstance(policy, dict):
+                raise ValueError("policy must be a JSON object")
+        except (json.JSONDecodeError, ValueError):
+            policy = {}
 
-    allowed_tools = [
-        tool for tool in merged_tools
-        if await is_tool_allowed(tool["function"]["name"], roles, store)
-    ]
-    return allowed_tools, merged_risk
+        if policy.get("risk") not in self._VALID_RISK:
+            policy["risk"] = "medium"
+        if not isinstance(policy.get("restricted"), bool):
+            policy["restricted"] = True
+
+        return description, policy
 
 
-async def is_tool_allowed(tool_name: str, roles: list[str], store) -> bool:
-    """
-    True if any of `roles` may call this tool. Admins always pass. A tool
-    declared restricted=False is open to any authenticated caller. A
-    restricted=True tool needs an explicit allowed_roles entry in the
-    orchestrator's policy table (store.get_tool_role_policy) — no entry
-    means default-deny, never open. See docs/security-requirements.md §3.6/§3.7.
-    """
-    if is_admin_role(roles):
-        return True
+    async def _fetch_tools_from_url(self, mcp_url: str) -> tuple[list[dict], dict[str, dict]]:
+        """Fetch and parse tools from a single MCP server URL. Returns (tools, policy_map)."""
+        async with streamablehttp_client(f"{mcp_url}/mcp") as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.list_tools()
 
-    policy = get_tool_policy(tool_name)
-    if policy is None:
-        return False
+        policy_map: dict[str, dict] = {}
+        litellm_tools: list[dict] = []
 
-    if not policy.get("restricted", True):
-        return True
-    record = await store.get_tool_role_policy(tool_name)
-    if record is None:
-        return False
-    return bool(set(record.allowed_roles) & set(roles))
+        for t in result.tools:
+            description, policy = self._parse_tool_description(t.description or "")
+            policy_map[t.name] = policy
+            litellm_tools.append({
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": description,
+                    "parameters": t.inputSchema,
+                },
+            })
 
-
-async def resolve_tool_policy(tool_name : str, store) -> dict | None:
-    """
-    Handles the tool policy with refresh of cache if not found in the first fetch
-    """
-    declared = get_tool_policy(tool_name)
-
-    if declared is None:
-        await refresh_known_servers(store)
-        return get_tool_policy(tool_name)
-
-    return declared
-
-def get_tool_policy(tool_name: str) -> dict | None:
-    """
-    Return the full policy dict for a tool.
-    """
-    origin = _tool_origin.get(tool_name)
-    if origin is None:
-        return None
-    return _policy_cache.get(origin, {}).get(tool_name, None)
+        return litellm_tools, policy_map
 
 
-async def call_tool(
-    name: str,
-    args: dict,
-    mcp_urls: list[str] | None = None,
-    user_id: str | None = None,
-    roles: list[str] | None = None,
-) -> str:
-    """Execute a tool on the correct MCP server and return its string result.
-
-    user_id/roles: the ORIGINAL requesting user (not an approver, if this
-    call is resuming after an escalation) — forwarded as a signed identity
-    assertion (§3.9) so the MCP server can apply its own object-level
-    scoping. Every real call site should pass these; omitting them sends no
-    identity header at all rather than an unsigned one.
-    """
-    origin = _tool_origin.get(name)
-    if origin is None:
-        # Fallback: try the first URL in the list (or global default)
-        # TODO: remove this this is unsecure and might be abused
-        urls = mcp_urls or [settings.MCP_SERVER_URL]
-        origin = urls[0]
-
-    headers = None
-    if user_id is not None:
-        headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [])}
-
-    async with streamablehttp_client(f"{origin}/mcp", headers=headers) as (read, write, _):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            result = await session.call_tool(name, args)
-
-    text_parts = [c.text for c in result.content if hasattr(c, "text")]
-    return " ".join(text_parts) if text_parts else str(result.content)
+    async def refresh_known_servers(self, store):
+        """
+        Refreshes the cache of all servers registered in the agents
+        """
+        agents = await store.list_agents()
+        for agent in agents:
+            urls = agent.mcp_servers or [self.settings.MCP_SERVER_URL]
+            await self.list_tools(urls)
 
 
-def invalidate_cache(mcp_urls: list[str] | None = None) -> None:
-    """
-    Clear tool caches.
-    mcp_urls=None clears everything; otherwise clears only the specified URLs.
-    """
-    if mcp_urls is None:
-        _tools_cache.clear()
-        _policy_cache.clear()
-        _tool_origin.clear()
-    else:
-        for url in mcp_urls:
-            if url in _tools_cache:
-                # Remove routing entries that pointed to this URL
-                stale = [name for name, origin in _tool_origin.items() if origin == url]
-                for name in stale:
-                    _tool_origin.pop(name, None)
-                _tools_cache.pop(url, None)
-                _policy_cache.pop(url, None)
+
+    async def list_tools(
+        self,
+        mcp_urls: list[str] | None = None,
+        roles: list[str] | None = None,
+        store=None,
+    ) -> tuple[list[dict], dict[str, str]]:
+        """
+        Fetch the tool manifest from one or more MCP servers.
+
+        mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
+        Results are cached per URL. Returns merged (litellm-compatible tools, risk_map).
+
+        roles/store: when both are given, the returned tool list is filtered to
+        what `roles` may actually call (see is_tool_allowed) — this is the
+        "don't even show the LLM a tool it can't use" half of §3.7's two-place
+        enforcement; core/engine/tools.py::handle_tool re-checks at execution
+        time regardless. Callers driving a real LLM turn must always pass both;
+        omitting them returns the unfiltered manifest (e.g. admin tooling that
+        wants the full list).
+        """
+        urls = mcp_urls or [self.settings.MCP_SERVER_URL]
+
+        merged_tools: list[dict] = []
+        merged_risk: dict[str, str] = {}
+
+        for url in urls:
+            if url not in self._tools_cache:
+                tools, policy_map = await self._fetch_tools_from_url(url)
+                self._tools_cache[url] = tools
+                self._policy_cache[url] = policy_map
+
+            for tool in self._tools_cache[url]:
+                tool_name = tool["function"]["name"]
+                self._tool_origin[tool_name] = url
+
+            merged_tools.extend(self._tools_cache[url])
+            for name, policy in self._policy_cache[url].items():
+                merged_risk[name] = policy["risk"]
+
+        if roles is None or store is None:
+            return merged_tools, merged_risk
+
+        allowed_tools = [
+            tool for tool in merged_tools
+            if await self.is_tool_allowed(tool["function"]["name"], roles, store)
+        ]
+        return allowed_tools, merged_risk
+
+
+    async def is_tool_allowed(self, tool_name: str, roles: list[str], store) -> bool:
+        """
+        True if any of `roles` may call this tool. Admins always pass. A tool
+        declared restricted=False is open to any authenticated caller. A
+        restricted=True tool needs an explicit allowed_roles entry in the
+        orchestrator's policy table (store.get_tool_role_policy) — no entry
+        means default-deny, never open. See docs/security-requirements.md §3.6/§3.7.
+        """
+        if is_admin_role(roles):
+            return True
+
+        policy = self.get_tool_policy(tool_name)
+        if policy is None:
+            return False
+
+        if not policy.get("restricted", True):
+            return True
+        record = await store.get_tool_role_policy(tool_name)
+        if record is None:
+            return False
+        return bool(set(record.allowed_roles) & set(roles))
+
+
+    async def resolve_tool_policy(self, tool_name : str, store) -> dict | None:
+        """
+        Handles the tool policy with refresh of cache if not found in the first fetch
+        """
+        declared = self.get_tool_policy(tool_name)
+
+        if declared is None:
+            await self.refresh_known_servers(store)
+            return self.get_tool_policy(tool_name)
+
+        return declared
+
+    def get_tool_policy(self, tool_name: str) -> dict | None:
+        """
+        Return the full policy dict for a tool.
+        """
+        origin = self._tool_origin.get(tool_name)
+        if origin is None:
+            return None
+        return self._policy_cache.get(origin, {}).get(tool_name, None)
+
+
+    async def call_tool(
+        self,
+        name: str,
+        args: dict,
+        mcp_urls: list[str] | None = None,
+        user_id: str | None = None,
+        roles: list[str] | None = None,
+    ) -> str:
+        """Execute a tool on the correct MCP server and return its string result.
+
+        user_id/roles: the ORIGINAL requesting user (not an approver, if this
+        call is resuming after an escalation) — forwarded as a signed identity
+        assertion (§3.9) so the MCP server can apply its own object-level
+        scoping. Every real call site should pass these; omitting them sends no
+        identity header at all rather than an unsigned one.
+        """
+        origin = self._tool_origin.get(name)
+        if origin is None:
+            pass
+            # sould try relisting the servers and if not found return something that tool was not found
+
+
+        headers = None
+        if user_id is not None:
+            headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [])}
+
+        async with streamablehttp_client(f"{origin}/mcp", headers=headers) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                result = await session.call_tool(name, args)
+
+        text_parts = [c.text for c in result.content if hasattr(c, "text")]
+        return " ".join(text_parts) if text_parts else str(result.content)
+
+
+    def invalidate_cache(self, mcp_urls: list[str] | None = None) -> None:
+        """
+        Clear tool caches.
+        mcp_urls=None clears everything; otherwise clears only the specified URLs.
+        """
+        if mcp_urls is None:
+            self._tools_cache.clear()
+            self._policy_cache.clear()
+        else:
+            for url in mcp_urls:
+                if url in self._tools_cache:
+                    # Remove routing entries that pointed to this URL
+                    stale = [name for name, origin in self._tool_origin.items() if origin == url]
+                    for name in stale:
+                        self._tool_origin.pop(name, None)
+                    self._tools_cache.pop(url, None)
+                    self._policy_cache.pop(url, None)
