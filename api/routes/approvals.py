@@ -99,6 +99,9 @@ async def respond_to_approval(
     if record is not None and (record.request_id != approval_id or record.risk != "high"):
         raise HTTPException(status_code=409, detail="Approval is not the session's pending escalation.")
 
+    if session.is_busy():
+        raise HTTPException(status_code=409, detail="Session is busy try later.")
+
     decided_by=auth.user_id
     # Persist the decision
     _resolved = await store.resolve_approval(
@@ -142,7 +145,6 @@ async def respond_to_approval(
         session.messages.append(msg)
         await store.add_message(session.session_id, msg)
         session.set_state(SessionState.active)
-
         session.agent_task = asyncio.create_task(engine.resume(session, store))
 
     return {"status": "ok", "decision": outcome["decision"]}

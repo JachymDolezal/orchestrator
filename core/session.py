@@ -37,6 +37,7 @@ class Session:
 
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []
+        self.tool_origin_map : list[dict] = []
         self.model: str | None = None
         self.metadata: dict = {}
 
