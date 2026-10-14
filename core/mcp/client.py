@@ -23,10 +23,9 @@ class MCPClient:
         self._DEFAULT_POLICY = {"risk": "medium", "restricted": True}
 
         # Per-URL caches. Keys are MCP server base URLs.
-        self._tools_cache: dict[str, list[dict]] = {}        # mcp_url → litellm tool list
+        self._tools_cache: dict[str, list[dict]] = {}
         self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
-        # Routing map: which server handles which tool (populated by list_tools)
-        self._tool_origin: dict[str, str] = {}               # tool_name → mcp_url
+        # self._tool_origin: dict[str, str] = {}   # REMOVE ME
 
 
 
@@ -208,7 +207,7 @@ class MCPClient:
         self,
         name: str,
         args: dict,
-        mcp_urls: list[str] | None = None,
+        mcp_url: str,
         user_id: str | None = None,
         roles: list[str] | None = None,
     ) -> str:
@@ -220,17 +219,12 @@ class MCPClient:
         scoping. Every real call site should pass these; omitting them sends no
         identity header at all rather than an unsigned one.
         """
-        origin = self._tool_origin.get(name)
-        if origin is None:
-            pass
-            # sould try relisting the servers and if not found return something that tool was not found
-
 
         headers = None
         if user_id is not None:
             headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [])}
 
-        async with streamablehttp_client(f"{origin}/mcp", headers=headers) as (read, write, _):
+        async with streamablehttp_client(f"{mcp_url}/mcp", headers=headers) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 result = await session.call_tool(name, args)
