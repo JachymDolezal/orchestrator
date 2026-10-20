@@ -75,8 +75,9 @@ async def handle_tool(
         )
         return True
 
-    #  TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
+    # TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
     # Refactor this try except to better handle failures
+
     try:
         if risk == "low":
             try:
