@@ -1,5 +1,4 @@
 import asyncio
-from turtle import resetscreen
 from typing import Optional
 
 from config import Settings

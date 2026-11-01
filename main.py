@@ -23,6 +23,7 @@ from api.routes.docs import router as docs_router
 from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
 from api.routes.tool_policies import router as tool_policies_router
+from api.routes.health import router as health_router
 from config import Settings
 
 settings = Settings()
@@ -82,6 +83,7 @@ app.include_router(approvals_router, dependencies=_auth_dep)
 app.include_router(docs_router, dependencies=_auth_dep)
 app.include_router(tool_policies_router, dependencies=_auth_dep)
 app.include_router(packages_router)
+app.include_router(health_router)
 
 app.add_middleware(
     CORSMiddleware,

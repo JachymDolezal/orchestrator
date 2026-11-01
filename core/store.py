@@ -119,7 +119,8 @@ class PostgresSessionStore:
         self._cache: dict[str, Session] = {}
 
     async def init(self) -> None:
-        from db.database import init_db
+        from db.database import init_db, wait_for_db
+        await wait_for_db(self._engine)
         await init_db(self._engine)
 
     async def close(self) -> None:
