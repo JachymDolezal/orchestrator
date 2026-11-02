@@ -4,9 +4,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
     MAX_ITERATIONS: int = 10
-    LITELLM_MODEL: str = "vertex/gemini-3.1-flash-lite@eu"
-    LITELLM_BASE_URL: str = ""
-    LITELLM_API_KEY: str
+    LLM_MODEL: str = "vertex/gemini-3.1-flash-lite@eu"
+    LLM_BASE_URL: str = ""
+    LLM_API_KEY: str
     OIDC_ISSUER_URL: str = ""
     OIDC_AUDIENCE: str = ""
     AUTH_PROVIDER: str = "keycloak"

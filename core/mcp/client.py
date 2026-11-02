@@ -81,12 +81,12 @@ class MCPClient:
                 result = await session.list_tools()
 
         policy_map: dict[str, dict] = {}
-        litellm_tools: list[dict] = []
+        llm_tools: list[dict] = []
 
         for t in result.tools:
             description, policy = self._parse_tool_description(t.description or "")
             policy_map[t.name] = policy
-            litellm_tools.append({
+            llm_tools.append({
                 "type": "function",
                 "function": {
                     "name": t.name,
@@ -95,7 +95,7 @@ class MCPClient:
                 },
             })
 
-        return litellm_tools, policy_map
+        return llm_tools, policy_map
 
 
     async def refresh_known_servers(self, store):
@@ -119,7 +119,7 @@ class MCPClient:
         Fetch the tool manifest from one or more MCP servers.
 
         mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
-        Results are cached per URL. Returns merged (litellm-compatible tools, risk_map).
+        Results are cached per URL. Returns merged (OpenAI-format tools, risk_map).
 
         roles/store: when both are given, the returned tool list is filtered to
         what `roles` may actually call (see is_tool_allowed) — this is the

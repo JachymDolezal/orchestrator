@@ -39,8 +39,8 @@ docker compose up -d
 
 **2. Configure environment** — copy and edit `.env`:
 ```
-LITELLM_MODEL=openai/gpt-4o
-LITELLM_API_KEY=sk-...
+LLM_MODEL=openai/gpt-4o
+LLM_API_KEY=sk-...
 DATABASE_URL=postgresql+asyncpg://orchestrator:orchestrator@localhost:5432/orchestrator
 
 # Optional — high-risk escalation webhook
@@ -207,9 +207,9 @@ Supported policy fields:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LITELLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
-| `LITELLM_API_KEY` | *(required)* | Provider or LiteLLM proxy API key |
-| `LITELLM_BASE_URL` | `""` | LiteLLM proxy URL; empty = use provider directly |
+| `LLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
+| `LLM_API_KEY` | *(required)* | Provider or LLM proxy API key |
+| `LLM_BASE_URL` | `""` | LLM proxy URL (OpenAI-compatible); empty = use provider directly |
 | `OIDC_ISSUER_URL` | `""` | Keycloak realm URL; required unless `AUTH_DISABLED=true` |
 | `OIDC_AUDIENCE` | `""` | Required `aud` value in access tokens, e.g. `orchestrator-api` |
 | `AUTH_PROVIDER` | `keycloak` | Selects the role mapper (reads `realm_access.roles`) |
@@ -249,7 +249,7 @@ orchestrator/
 │   ├── store.py             — SessionStore protocol + PostgresSessionStore
 │   ├── engine/
 │   │   ├── loop.py          — main agentic loop (run / resume after restart)
-│   │   ├── llm.py           — LLM streaming via LiteLLM
+│   │   ├── llm.py           — LLM streaming via the OpenAI-compatible provider (core/providers)
 │   │   └── tools.py         — tool execution, approval gating, webhook dispatch
 │   └── mcp/
 │       └── client.py        — MCP Streamable HTTP client + policy parser

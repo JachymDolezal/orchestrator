@@ -18,7 +18,7 @@ Run from the repo root:
 import os
 from datetime import datetime, timezone
 
-os.environ.setdefault("LITELLM_API_KEY", "test")
+os.environ.setdefault("LLM_API_KEY", "test")
 os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import asyncio
