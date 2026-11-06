@@ -49,6 +49,16 @@ if settings.AUTH_DISABLED:
         settings.AUTH_DISABLED_USER_ID, settings.AUTH_DISABLED_ROLES,
     )
 
+if not settings.AUTH_DISABLED and not settings.OIDC_AUDIENCE:
+    log.warning(
+        "OIDC_AUDIENCE is not set — any valid token from %s is accepted, "
+        "whichever client it was issued to.",
+        settings.OIDC_ISSUER_URL,
+    )
+
+if settings.SERVICE_TOKENS:
+    log.info("service tokens configured for: %s", ", ".join(sorted(settings.SERVICE_TOKENS)))
+
 if not settings.MCP_IDENTITY_SECRET:
     raise RuntimeError(
         "MCP_IDENTITY_SECRET is not set — the orchestrator cannot sign "

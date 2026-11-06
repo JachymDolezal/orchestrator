@@ -1,6 +1,7 @@
 """MCP client — multi-server support with per-URL caching."""
 
 import json
+import logging
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
@@ -9,6 +10,7 @@ from config import Settings
 from core.auth.roles import is_admin_role
 from core.mcp import identity
 
+log = logging.getLogger(__name__)
 
 
 class MCPClient:
@@ -25,7 +27,7 @@ class MCPClient:
         # Per-URL caches. Keys are MCP server base URLs.
         self._tools_cache: dict[str, list[dict]] = {}
         self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
-        # self._tool_origin: dict[str, str] = {}   # REMOVE ME
+        self._tool_origin: dict[str, str] = {}  # tool_name → mcp_url it came from
 
 
 
@@ -98,14 +100,21 @@ class MCPClient:
         return llm_tools, policy_map
 
 
+    def _server_urls(self, mcp_urls: list[str] | None) -> list[str]:
+        """The agent's own servers, else the default MCP_SERVER_URL, else none
+        (MCP_SERVER_URL empty — the agent simply has no tools)."""
+        if mcp_urls:
+            return list(mcp_urls)
+        return [self.settings.MCP_SERVER_URL] if self.settings.MCP_SERVER_URL else []
+
+
     async def refresh_known_servers(self, store):
         """
         Refreshes the cache of all servers registered in the agents
         """
         agents = await store.list_agents()
         for agent in agents:
-            urls = agent.mcp_servers or [self.settings.MCP_SERVER_URL]
-            await self.list_tools(urls)
+            await self.list_tools(self._server_urls(agent.mcp_servers))
 
 
 
@@ -118,8 +127,11 @@ class MCPClient:
         """
         Fetch the tool manifest from one or more MCP servers.
 
-        mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None.
+        mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None,
+        and to no servers at all when that is empty too.
         Results are cached per URL. Returns merged (OpenAI-format tools, risk_map).
+        An unreachable server is logged and skipped (not cached, so it is retried
+        on the next call): it costs that server's tools, not the whole turn.
 
         roles/store: when both are given, the returned tool list is filtered to
         what `roles` may actually call (see is_tool_allowed) — this is the
@@ -129,14 +141,18 @@ class MCPClient:
         omitting them returns the unfiltered manifest (e.g. admin tooling that
         wants the full list).
         """
-        urls = mcp_urls or [self.settings.MCP_SERVER_URL]
+        urls = self._server_urls(mcp_urls)
 
         merged_tools: list[dict] = []
         merged_risk: dict[str, str] = {}
 
         for url in urls:
             if url not in self._tools_cache:
-                tools, policy_map = await self._fetch_tools_from_url(url)
+                try:
+                    tools, policy_map = await self._fetch_tools_from_url(url)
+                except Exception as e:  # anyio wraps transport errors in an ExceptionGroup
+                    log.warning("MCP server %s unreachable, skipping its tools: %s", url, e)
+                    continue
                 self._tools_cache[url] = tools
                 self._policy_cache[url] = policy_map
 
