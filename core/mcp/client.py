@@ -219,15 +219,40 @@ class MCPClient:
         return self._policy_cache.get(origin, {}).get(tool_name, None)
 
 
+    async def _tool_server(self, name: str, mcp_urls: list[str] | None) -> str:
+        """The MCP server that serves tool `name`: the one its listing came
+        from (`_tool_origin`), re-listing the session's servers once if it is
+        not known yet (e.g. after a restart).
+
+        With `mcp_urls` given (the session's servers), the tool must come from
+        one of them, so a session can never call a same-named tool on another
+        agent's server. Without it (resuming an approval), the recorded origin
+        is used as-is.
+        """
+        allowed = self._server_urls(mcp_urls) if mcp_urls is not None else None
+        origin = self._tool_origin.get(name)
+        if origin is None and allowed:
+            await self.list_tools(allowed)
+            origin = self._tool_origin.get(name)
+        if origin is None:
+            raise LookupError(f"no MCP server provides tool '{name}'")
+        if allowed is not None and origin not in allowed:
+            raise PermissionError(f"tool '{name}' is not served by this session's MCP servers")
+        return origin
+
     async def call_tool(
         self,
         name: str,
         args: dict,
-        mcp_url: str,
+        mcp_urls: list[str] | None = None,
         user_id: str | None = None,
         roles: list[str] | None = None,
     ) -> str:
-        """Execute a tool on the correct MCP server and return its string result.
+        """Execute a tool on the MCP server that serves it and return its string result.
+
+        mcp_urls: the session's MCP servers (its agent's, else the default) —
+        the tool must come from one of them. The server is resolved per tool
+        (see _tool_server), never by joining the list into a URL.
 
         user_id/roles: the ORIGINAL requesting user (not an approver, if this
         call is resuming after an escalation) — forwarded as a signed identity
@@ -235,6 +260,7 @@ class MCPClient:
         scoping. Every real call site should pass these; omitting them sends no
         identity header at all rather than an unsigned one.
         """
+        mcp_url = await self._tool_server(name, mcp_urls)
 
         headers = None
         if user_id is not None:
@@ -266,3 +292,10 @@ class MCPClient:
                         self._tool_origin.pop(name, None)
                     self._tools_cache.pop(url, None)
                     self._policy_cache.pop(url, None)
+
+
+# The process-wide client. Its caches (tools, policies, tool origins) must be
+# shared by every caller — the engine lists tools, the tool handler resolves
+# their policy and origin, the reload route invalidates — so callers import this
+# instance rather than constructing their own.
+mcp_client = MCPClient()

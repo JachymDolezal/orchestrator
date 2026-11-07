@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_store, is_admin, require_auth
-from core.mcp import client as mcp_client
+from core.mcp.client import mcp_client
 from models.tool_policy import ToolPolicyRecord
 
 log = logging.getLogger("audit.tool_policy")

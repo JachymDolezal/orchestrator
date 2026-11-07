@@ -15,7 +15,7 @@ from config import Settings
 from models.approvals import ApprovalRecord
 
 log = logging.getLogger(__name__)
-from core.mcp import client as mcp_client
+from core.mcp.client import mcp_client
 from core.session import Session, SessionState
 from models.events import (
     ApprovalRequestEvent,

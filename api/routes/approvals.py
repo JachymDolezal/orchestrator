@@ -129,7 +129,7 @@ async def respond_to_approval(
             else f"Tool '{approval.tool_name}' was rejected by {decided_by}."
         )
         if body.approved:
-            from core.mcp import client as mcp_client
+            from core.mcp.client import mcp_client
             args = body.patched_args or approval.tool_args
             try:
                 # Forward the ORIGINAL requester's identity, not the

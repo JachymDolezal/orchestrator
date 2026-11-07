@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import get_agent, get_store, require_auth, is_admin
-from core.mcp import client as mcp_client
+from core.mcp.client import mcp_client
 from models.agents import AgentRecord
 
 router = APIRouter(prefix="/agents", tags=["agents"])

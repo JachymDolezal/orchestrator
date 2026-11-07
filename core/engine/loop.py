@@ -13,7 +13,7 @@ from config import Settings
 log = logging.getLogger(__name__)
 from core.engine.llm import Agent
 from core.engine.tools import handle_tool
-from core.mcp import client as mcp_client
+from core.mcp.client import mcp_client
 from core.session import Session, SessionState
 from models.events import (
     ErrorEvent,
