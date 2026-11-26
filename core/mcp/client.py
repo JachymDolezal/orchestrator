@@ -9,8 +9,19 @@ from mcp.client.streamable_http import streamablehttp_client
 from config import Settings
 from core.auth.roles import is_admin_role
 from core.mcp import identity
+from models.tool_policy import ANY_ROLE
 
 log = logging.getLogger(__name__)
+
+
+def root_cause(e: BaseException) -> BaseException:
+    """The real error inside anyio's wrapping. The MCP transport raises
+    ExceptionGroups whose own message is only "unhandled errors in a TaskGroup
+    (1 sub-exception)", which tells neither the operator nor the model what
+    went wrong."""
+    while isinstance(e, BaseExceptionGroup) and len(e.exceptions) == 1:
+        e = e.exceptions[0]
+    return e
 
 
 class MCPClient:
@@ -22,7 +33,7 @@ class MCPClient:
         # this should be somewhere else I guess
         self._POLICY_MARKER = "::policy::"
         self._VALID_RISK = {"low", "medium", "high"}
-        self._DEFAULT_POLICY = {"risk": "medium", "restricted": True}
+        self._DEFAULT_POLICY = {"risk": "medium"}
 
         # Per-URL caches. Keys are MCP server base URLs.
         self._tools_cache: dict[str, list[dict]] = {}
@@ -40,17 +51,18 @@ class MCPClient:
 
             Does the useful thing.
 
-            ::policy::{"risk":"high","approver_role":"manager","restricted":false}
+            ::policy::{"risk":"high"}
 
         The ::policy:: line is stripped so the LLM only sees the human description.
 
-        risk: low | medium | high — approval-workflow tier, unchanged meaning.
-        restricted: bool — false means usable by any authenticated caller with no
-          further config. true means the orchestrator's role policy (§3.6) must
-          have an explicit allowed_roles entry before anyone can see or call it.
-          Fails closed: missing marker, malformed JSON, a missing `restricted`
-          key, or a non-boolean value (e.g. the string "false") all default to
-          restricted=True. Only an explicit JSON `false` opts out.
+        risk: low | medium | high — the tier the tool's author declares. A
+          missing marker, malformed JSON or an unknown value means "medium".
+          An administrator can raise it (effective_risk), never the author
+          lower it below the admin's.
+        Who may use the tool and who approves it is never taken from here:
+        both are set by an administrator in the policy store (R8). Keys such
+        as the old `restricted` or `approver_role` are kept in the dict for
+        display only and grant nothing.
         """
         if self._POLICY_MARKER not in raw:
             return raw.strip(), dict(self._DEFAULT_POLICY)
@@ -69,8 +81,6 @@ class MCPClient:
 
         if policy.get("risk") not in self._VALID_RISK:
             policy["risk"] = "medium"
-        if not isinstance(policy.get("restricted"), bool):
-            policy["restricted"] = True
 
         return description, policy
 
@@ -150,8 +160,8 @@ class MCPClient:
             if url not in self._tools_cache:
                 try:
                     tools, policy_map = await self._fetch_tools_from_url(url)
-                except Exception as e:  # anyio wraps transport errors in an ExceptionGroup
-                    log.warning("MCP server %s unreachable, skipping its tools: %s", url, e)
+                except Exception as e:
+                    log.warning("MCP server %s unreachable, skipping its tools: %r", url, root_cause(e))
                     continue
                 self._tools_cache[url] = tools
                 self._policy_cache[url] = policy_map
@@ -176,25 +186,22 @@ class MCPClient:
 
     async def is_tool_allowed(self, tool_name: str, roles: list[str], store) -> bool:
         """
-        True if any of `roles` may call this tool. Admins always pass. A tool
-        declared restricted=False is open to any authenticated caller. A
-        restricted=True tool needs an explicit allowed_roles entry in the
-        orchestrator's policy table (store.get_tool_role_policy) — no entry
-        means default-deny, never open. See docs/security-requirements.md §3.6/§3.7.
+        True if any of `roles` may call this tool. Admins always pass. Anyone
+        else needs the administrator's policy entry (store.get_tool_role_policy)
+        to list one of their roles, or "*" for any signed-in user. No entry
+        means default-deny: a tool server cannot open its own tool (S4).
+        See docs/security-requirements.md §3.6/§3.7.
         """
         if is_admin_role(roles):
             return True
 
-        policy = self.get_tool_policy(tool_name)
-        if policy is None:
+        if self.get_tool_policy(tool_name) is None:
             return False
 
-        if not policy.get("restricted", True):
-            return True
         record = await store.get_tool_role_policy(tool_name)
         if record is None:
             return False
-        return bool(set(record.allowed_roles) & set(roles))
+        return ANY_ROLE in record.allowed_roles or bool(set(record.allowed_roles) & set(roles))
 
 
     async def resolve_tool_policy(self, tool_name : str, store) -> dict | None:

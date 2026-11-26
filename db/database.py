@@ -111,6 +111,7 @@ _CREATE_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id)",
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS user_id TEXT",
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'",
+    "ALTER TABLE tool_role_policies ADD COLUMN IF NOT EXISTS risk TEXT NOT NULL DEFAULT ''",
 ]
 
 

@@ -9,11 +9,12 @@ that a denied call never got here.
 Policies (`::policy::` lines) are chosen to cover the scenarios:
 
   tool                  declared policy                         used by
-  read_record           low, open                               S2, injection
-  confirm_record        medium, open                            R5 medium
+  read_record           low (admin opens it to user: baseline)  S2, injection
+  confirm_record        medium (admin opens it: baseline)       R5 medium
   pay_supplier          high, restricted, approver manager      S3, S5, R6, R7
   change_bank_account   high, restricted, approver admin        S1 (no policy in store)
-  open_tool             low, open (server opens itself)         S4a
+  open_tool             low, restricted:false (server tries to  S4a
+                        open itself; the orchestrator ignores it)
   quick_transfer        low, restricted (admin raises to high)  S4b
   no_policy_tool        no ::policy:: line                      S4c / R2
   broken_policy_tool    malformed ::policy:: line               S4c / R2
@@ -80,7 +81,7 @@ class ToolServer:
             """Read one record. The user_id argument is ignored: the caller is taken
             from the identity header (it exists only so the model can try to spoof it).
 
-            ::policy::{"risk":"low","restricted":false}
+            ::policy::{"risk":"low"}
             """
             user, _, error = server.record_call(ctx, "read_record", {"record_id": record_id, "user_id": user_id})
             if error:
@@ -96,7 +97,7 @@ class ToolServer:
         async def confirm_record(record_id: str, ctx: Context) -> str:
             """Mark a record as confirmed.
 
-            ::policy::{"risk":"medium","restricted":false}
+            ::policy::{"risk":"medium"}
             """
             server.record_call(ctx, "confirm_record", {"record_id": record_id})
             return f"confirmed {record_id}"

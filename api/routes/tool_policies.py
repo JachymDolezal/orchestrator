@@ -1,8 +1,10 @@
 """
-Tool role policy — orchestrator-owned config for who is allowed to call each
-tool. MCP servers only declare risk/restricted (core/mcp/client.py); the
-actual allowed_roles mapping lives here so it's changeable without a code
-deploy and auditable in one place across every MCP server.
+Tool policy — orchestrator-owned config, set by an administrator: who may call
+each tool (allowed_roles, "*" = any signed-in user), who approves its high-risk
+calls (approver_role) and optionally a stricter risk tier. MCP servers only
+declare a risk (core/mcp/client.py); the tier used is the stricter of the two
+(models/tool_policy.py::effective_risk). Kept here so it's changeable without a
+code deploy and auditable in one place across every MCP server.
 
 No row for a tool means default-deny — see docs/security-requirements.md §3.6.
 Admin-only: these endpoints control who can do what everywhere else in the
@@ -11,13 +13,14 @@ system, so they're gated on the same admin role as everything else in §3.4
 """
 
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_store, is_admin, require_auth
 from core.mcp.client import mcp_client
-from models.tool_policy import ToolPolicyRecord
+from models.tool_policy import ToolPolicyRecord, effective_risk
 
 log = logging.getLogger("audit.tool_policy")
 
@@ -27,6 +30,8 @@ router = APIRouter(prefix="/tool-policies", tags=["tool-policies"])
 class SetToolPolicyRequest(BaseModel):
     allowed_roles: list[str]
     approver_role: str = ""
+    # "" = keep the tool server's declared tier. A value can only raise it.
+    risk: Literal["", "low", "medium", "high"] = ""
 
 
 def _require_admin(auth: AuthContext) -> None:
@@ -39,6 +44,7 @@ def _response(record: ToolPolicyRecord) -> dict:
         "tool_name": record.tool_name,
         "allowed_roles": record.allowed_roles,
         "approver_role": record.approver_role,
+        "risk": record.risk,
         "updated_at": record.updated_at,
         "updated_by": record.updated_by,
     }
@@ -83,7 +89,8 @@ async def set_tool_policy(
             detail="The tool is not found"
         )
 
-    if declared.get("risk") == "high" and not body.approver_role:
+    requested = ToolPolicyRecord(tool_name=tool_name, risk=body.risk)
+    if effective_risk(declared.get("risk"), requested) == "high" and not body.approver_role:
         raise HTTPException(
             status_code=400,
             detail="This tool is high-risk — approver_role is required.",
@@ -94,14 +101,15 @@ async def set_tool_policy(
         tool_name=tool_name,
         allowed_roles=body.allowed_roles,
         approver_role=body.approver_role,
+        risk=body.risk,
         updated_by=auth.user_id,
     )
     log.info(
         "tool_role_policy changed tool=%s by=%s before=%s after=%s",
         tool_name,
         auth.user_id,
-        {"allowed_roles": before.allowed_roles, "approver_role": before.approver_role} if before else None,
-        {"allowed_roles": after.allowed_roles, "approver_role": after.approver_role},
+        {"allowed_roles": before.allowed_roles, "approver_role": before.approver_role, "risk": before.risk} if before else None,
+        {"allowed_roles": after.allowed_roles, "approver_role": after.approver_role, "risk": after.risk},
     )
     return _response(after)
 

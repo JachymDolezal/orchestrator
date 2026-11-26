@@ -211,7 +211,21 @@ class Harness:
             "mcp_servers": servers if servers is not None else [self.tools.url],
             "allowed_roles": allowed_roles or []})
         assert r.status_code == 201, r.text
+        await self._admin_baseline()
         return r.json()["agent_id"]
+
+    # What the administrator configures before users start (R8): only the
+    # policy store opens a tool, the tool server cannot (S4). Set once the
+    # first agent makes the test server's tools known to the orchestrator.
+    BASELINE_POLICIES = {"read_record": ["user"], "confirm_record": ["user"]}
+
+    async def _admin_baseline(self) -> None:
+        if getattr(self, "_baseline_set", False):
+            return
+        self._baseline_set = True
+        for tool, roles in self.BASELINE_POLICIES.items():
+            r = await self.api("PUT", f"/tool-policies/{tool}", user="carol", json={"allowed_roles": roles})
+            assert r.status_code == 200, r.text
 
     async def default_agent(self) -> str:
         """One agent on the test tool server (the orchestrator only knows tools of registered agents)."""
