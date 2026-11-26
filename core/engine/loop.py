@@ -28,8 +28,8 @@ from models.events import (
     SessionCancelledPayload,
     SessionCompletedEvent,
     SessionCompletedPayload,
-    SessionContextLimitEvent,
-    SessionContextLimitPayload,
+    SessionIterationLimitEvent,
+    SessionIterationLimitPayload,
 )
 from models.messages import ModelMessage, Role
 from models.plan import PlanStatus
@@ -156,7 +156,7 @@ class Engine:
                 session.plan.complete()
             await store.set_state(session.session_id, "completed")
             session.set_state(SessionState.completed)
-            await session.emit(SessionContextLimitEvent(data=SessionContextLimitPayload()))
+            await session.emit(SessionIterationLimitEvent(data=SessionIterationLimitPayload()))
             await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
 
         except asyncio.CancelledError:

@@ -45,8 +45,8 @@ export interface OrchestratorChatReturn {
   items: ChatItem[]
   /** True while the SSE stream is open and the agent is processing. */
   busy: boolean
-  /** True after a `session.context_limit` event — the session cannot accept new messages. */
-  contextLimitReached: boolean
+  /** True after a `session.iteration_limit` event — the session cannot accept new messages. */
+  iterationLimitReached: boolean
   /** Active session ID, or null if no session has been created yet. */
   sessionId: string | null
   /** Send a user message and open an SSE stream for the response. */
@@ -99,7 +99,7 @@ export type TextDeltaPayload       = { text: string }
 export type ToolCallStartedPayload = { call_id: string; tool: string; args: Record<string, unknown> }
 export type ToolCallResultPayload  = { call_id: string; tool: string; result: unknown }
 export type ApprovalCreatedPayload = { request_id: string; tool: string; args: Record<string, unknown>; risk: string; approver_role: string; call_id: string }
-export type ApprovalResolvedPayload = { request_id: string; decision: 'approved' | 'rejected'; decided_by: string }
+export type ApprovalResolvedPayload = { request_id: string; decision: 'approved' | 'rejected' | 'time_out'; decided_by: string }
 export type SessionCompletedPayload = { message: string }
-export type SessionContextLimitPayload = { message: string }
+export type SessionIterationLimitPayload = { message: string }
 export type ErrorPayload           = { message: string }

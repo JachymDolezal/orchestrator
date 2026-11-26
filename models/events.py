@@ -53,7 +53,7 @@ class ApprovalRequestPayload(BaseModel):
 
 class ApprovalResolvedPayload(BaseModel):
     request_id: str
-    decision: str   # "approved" | "rejected"
+    decision: str   # "approved" | "rejected" | "time_out"
     decided_by: str
 
 
@@ -107,8 +107,8 @@ class SessionAwaitingInputPayload(BaseModel):
     question: str
 
 
-class SessionContextLimitPayload(BaseModel):
-    message: str = "This conversation has reached its context limit. Please start a new chat to continue."
+class SessionIterationLimitPayload(BaseModel):
+    message: str = "This conversation has reached its iteration limit. Please start a new chat to continue."
 
 
 # ── Typed events ─────────────────────────────────────────────────────────────
@@ -190,9 +190,9 @@ class SessionAwaitingInputEvent(EventData):
     data: SessionAwaitingInputPayload
 
 
-class SessionContextLimitEvent(EventData):
-    event: Literal["session.context_limit"] = "session.context_limit"
-    data: SessionContextLimitPayload
+class SessionIterationLimitEvent(EventData):
+    event: Literal["session.iteration_limit"] = "session.iteration_limit"
+    data: SessionIterationLimitPayload
 
 
 AnyEvent = Annotated[
@@ -212,7 +212,7 @@ AnyEvent = Annotated[
         PlanCancelledEvent,
         SessionCancelledEvent,
         SessionAwaitingInputEvent,
-        SessionContextLimitEvent,
+        SessionIterationLimitEvent,
     ],
     Field(discriminator="event"),
 ]

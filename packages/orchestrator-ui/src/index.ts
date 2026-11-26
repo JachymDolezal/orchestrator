@@ -27,7 +27,7 @@ export type {
   ApprovalCreatedPayload,
   ApprovalResolvedPayload,
   SessionCompletedPayload,
-  SessionContextLimitPayload,
+  SessionIterationLimitPayload,
   ErrorPayload,
 } from './types'
 

@@ -116,7 +116,7 @@ export default function Workspace() {
             <ChatPage
               items={chat.items}
               busy={chat.busy}
-              contextLimitReached={chat.contextLimitReached}
+              iterationLimitReached={chat.iterationLimitReached}
               isLoadingHistory={chat.isLoadingHistory}
               send={chat.send}
               confirm={chat.confirm}

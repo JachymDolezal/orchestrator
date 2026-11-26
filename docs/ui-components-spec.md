@@ -107,7 +107,7 @@ because `EventSource` cannot send the `Authorization` header.
 `plan.created`, `plan.step.started`, `plan.step.completed`, `plan.step.failed`,
 `plan.failed`, `plan.cancelled`,
 `session.completed`, `session.cancelled`, `session.awaiting_input`,
-`session.context_limit`, `error`
+`session.iteration_limit`, `error`
 
 **Must:**
 - Stream text deltas into the current assistant bubble as they arrive

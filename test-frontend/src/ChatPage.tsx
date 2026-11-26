@@ -16,14 +16,14 @@ import { cn } from '@/lib/utils'
 interface ChatPageProps {
   items: ChatItem[]
   busy: boolean
-  contextLimitReached: boolean
+  iterationLimitReached: boolean
   isLoadingHistory: boolean
   send: (text: string) => void
   confirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => void
   cancel: () => void
 }
 
-export default function ChatPage({ items, busy, contextLimitReached, isLoadingHistory, send, confirm, cancel }: ChatPageProps) {
+export default function ChatPage({ items, busy, iterationLimitReached, isLoadingHistory, send, confirm, cancel }: ChatPageProps) {
   const [input, setInput] = useState('')
   const viewportRef = useRef<HTMLDivElement>(null)
 
@@ -73,11 +73,11 @@ export default function ChatPage({ items, busy, contextLimitReached, isLoadingHi
         </div>
       </ScrollArea>
 
-      {contextLimitReached && (
+      {iterationLimitReached && (
         <Alert variant="warning" className="rounded-none border-x-0 border-b-0">
           <TriangleAlertIcon />
           <AlertDescription>
-            This session hit its context limit. Start a new chat to continue.
+            This session hit its iteration limit. Start a new chat to continue.
           </AlertDescription>
         </Alert>
       )}
@@ -87,7 +87,7 @@ export default function ChatPage({ items, busy, contextLimitReached, isLoadingHi
           value={input}
           onChange={e => setInput(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() } }}
-          disabled={busy || contextLimitReached}
+          disabled={busy || iterationLimitReached}
           placeholder="Ask the assistant…"
         />
         {busy ? (
@@ -96,7 +96,7 @@ export default function ChatPage({ items, busy, contextLimitReached, isLoadingHi
             Cancel
           </Button>
         ) : (
-          <Button onClick={handleSend} disabled={contextLimitReached || !input.trim()}>
+          <Button onClick={handleSend} disabled={iterationLimitReached || !input.trim()}>
             <SendIcon />
             Send
           </Button>

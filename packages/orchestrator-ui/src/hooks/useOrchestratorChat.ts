@@ -21,7 +21,7 @@ export function useOrchestratorChat({
   })
   const [items, setItems] = useState<ChatItem[]>([])
   const [busy, setBusy] = useState(false)
-  const [contextLimitReached, setContextLimitReached] = useState(false)
+  const [iterationLimitReached, setIterationLimitReached] = useState(false)
   const [isLoadingHistory, setIsLoadingHistory] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   // Tracks the last SSE event id seen, used to replay missed events on reconnect
@@ -38,7 +38,7 @@ export function useOrchestratorChat({
     abortRef.current = null
     lastEventIdRef.current = ''
     setBusy(false)
-    setContextLimitReached(false)
+    setIterationLimitReached(false)
     setItems([])
     try { sessionStorage.setItem(storageKey, sid) } catch { /* SSR */ }
     setSessionId(sid)
@@ -176,8 +176,8 @@ export function useOrchestratorChat({
                 ))
                 break
 
-              case 'session.context_limit':
-                setContextLimitReached(true)
+              case 'session.iteration_limit':
+                setIterationLimitReached(true)
                 break
 
               case 'session.completed':
@@ -326,7 +326,7 @@ export function useOrchestratorChat({
     setSessionId(null)
     setItems([])
     setBusy(false)
-    setContextLimitReached(false)
+    setIterationLimitReached(false)
   }, [storageKey])
 
   const summarize = useCallback(async () => {
@@ -340,7 +340,7 @@ export function useOrchestratorChat({
     if (history.length > 5000) history = '[Earlier messages omitted]\n\n' + history.slice(-5000)
 
     const ctxMsg =
-      `You are resuming a conversation that hit its context limit. ` +
+      `You are resuming a conversation that hit its iteration limit. ` +
       `Below is the conversation history from the previous session:\n\n${history}\n\n` +
       `Briefly acknowledge that you have this context and are ready to continue.`
 
@@ -348,7 +348,7 @@ export function useOrchestratorChat({
     abortRef.current = null
     lastEventIdRef.current = ''
     try { sessionStorage.removeItem(storageKey) } catch { /* SSR */ }
-    setContextLimitReached(false)
+    setIterationLimitReached(false)
     setItems([])
     setBusy(true)
 
@@ -391,5 +391,5 @@ export function useOrchestratorChat({
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream])
 
-  return { items, busy, contextLimitReached, isLoadingHistory, sessionId, send, confirm, cancel, clear, summarize, loadSession }
+  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, cancel, clear, summarize, loadSession }
 }
