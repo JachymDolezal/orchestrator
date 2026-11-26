@@ -4,8 +4,9 @@ Spec under test:
   - every /agents route requires a valid token → 401 otherwise
   - unauthenticated callers get 401 for any agent id, existing or not (no ID enumeration)
   - any authenticated user may read agents (list / get)
-  - only admins may create / update / delete agents or reload the tool cache → 403 otherwise,
-    and a rejected call has no side effect
+  - admins and agent-authors may create / update agents; only admins may delete them or
+    reload the tool cache → 403 otherwise, and a rejected call has no side effect
+  - the system prompt is shown only to admins and agent-authors
 
 Uses the real `require_auth`; only token verification and role lookup are faked.
 
@@ -31,11 +32,13 @@ from models.agents import AgentRecord
 
 ADMIN = {"Authorization": "Bearer admin-token"}
 USER = {"Authorization": "Bearer user-token"}
+AUTHOR = {"Authorization": "Bearer author-token"}
 INVALID = {"Authorization": "Bearer invalid-token"}
 
 _TOKENS = {
     "admin-token": ({"sub": "admin-1"}, ["admin"]),
     "user-token": ({"sub": "user-1"}, ["user"]),
+    "author-token": ({"sub": "service:coding-agent"}, ["agent-author"]),
 }
 
 
@@ -225,3 +228,32 @@ def test_admin_can_reload_tools(client, reload_calls):
 def test_admin_missing_agent_is_404(client, method, body):
     resp = client.request(method, f"/agents/{MISSING_ID}", json=body, headers=ADMIN)
     assert resp.status_code == 404
+
+
+# ── agent-author: agents yes, nothing that decides what tools may do (R8) ────
+
+def test_agent_author_can_create_and_update_agents(client, agent, store):
+    created = client.post("/agents", json={"name": "Built"}, headers=AUTHOR)
+    assert created.status_code == 201
+    updated = client.put(f"/agents/{agent.id}", json={"system_prompt": "new"}, headers=AUTHOR)
+    assert updated.status_code == 200
+    assert store.agents[agent.id].system_prompt == "new"
+
+
+def test_agent_author_cannot_delete_agents_or_reload_tools(client, agent, store, reload_calls):
+    assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 403
+    assert client.post("/agents/tools/reload", json={}, headers=AUTHOR).status_code == 403
+    assert agent.id in store.agents
+    assert reload_calls == []
+
+
+# ── system prompt visibility ─────────────────────────────────────────────────
+
+def test_user_does_not_see_the_system_prompt(client, agent):
+    assert "system_prompt" not in client.get("/agents", headers=USER).json()[0]
+    assert "system_prompt" not in client.get(f"/agents/{agent.id}", headers=USER).json()
+
+
+@pytest.mark.parametrize("headers", [ADMIN, AUTHOR], ids=["admin", "agent-author"])
+def test_authors_see_the_system_prompt(client, agent, headers):
+    assert client.get(f"/agents/{agent.id}", headers=headers).json()["system_prompt"] == "original"

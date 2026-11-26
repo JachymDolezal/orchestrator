@@ -30,14 +30,20 @@ async def post_message(
     auth: AuthContext = Depends(require_auth),
 ):
     session = await store.get_session(session_id)
-    if session is None:
-        session = await store.create_session(session_id, user_id=auth.user_id, roles=auth.roles)
-    elif not owns_or_admin(session.user_id, auth):
-        # Same 404 as api/deps.py::get_session — don't confirm the ID exists.
+    # Sessions are created only by POST /sessions, which checks the agent's
+    # allowed roles; creating one here would skip that check. Same 404 for a
+    # missing and a foreign session, so the ID's existence is not confirmed.
+    if session is None or not owns_or_admin(session.user_id, auth):
         raise HTTPException(status_code=404, detail="Session not found.")
 
     if session.is_busy():
         raise HTTPException(status_code=409, detail="Agent is already running.")
+
+    # The turn runs with the caller's current roles, so a role removed in the
+    # identity provider takes effect from the next message (R1). An admin
+    # posting into another user's session does not hand the admin's roles to it.
+    if session.user_id == auth.user_id:
+        session.roles = auth.roles
 
     session.agent_task = asyncio.create_task(
         engine.run(session, body.message, store)

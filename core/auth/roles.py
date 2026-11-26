@@ -18,10 +18,18 @@ settings = Settings()
 # dependency) so api/deps.py, core/mcp/client.py, and core/engine/tools.py
 # all check the same thing instead of each keeping their own copy.
 ADMIN_ROLE = "admin"
+# May create and change agents (their prompt, servers and who may start them),
+# nothing else: not tool policies, risks or approvers (R8). Meant for Bailey's
+# coding agent, so it can build agents without holding the admin role.
+AGENT_AUTHOR_ROLE = "agent-author"
 
 
 def is_admin_role(roles: list[str]) -> bool:
     return ADMIN_ROLE in roles
+
+
+def can_author_agents(roles: list[str]) -> bool:
+    return ADMIN_ROLE in roles or AGENT_AUTHOR_ROLE in roles
 
 
 class RoleMapper(Protocol):

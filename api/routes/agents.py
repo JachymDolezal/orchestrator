@@ -1,13 +1,22 @@
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.deps import get_agent, get_store, require_auth, is_admin
+from api.deps import AuthContext, get_agent, get_store, require_auth, is_admin
+from core.auth.roles import can_author_agents
 from core.mcp.client import mcp_client
 from models.agents import AgentRecord
 
+audit = logging.getLogger("audit.agents")
+
 router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+def _require_author(auth: AuthContext) -> None:
+    if not can_author_agents(auth.roles):
+        raise HTTPException(status_code=403, detail="Admin or agent-author role required.")
 
 
 class AgentRequest(BaseModel):
@@ -32,11 +41,12 @@ class ReloadRequest(BaseModel):
     mcp_urls: list[str] = []
 
 
-def _agent_response(agent: AgentRecord) -> dict:
-    return {
+def _agent_response(agent: AgentRecord, auth: AuthContext) -> dict:
+    """The system prompt is shown only to those who may change it: it can hold
+    business logic or instructions a user should not read or work around."""
+    response = {
         "agent_id": agent.id,
         "name": agent.name,
-        "system_prompt": agent.system_prompt,
         "mcp_servers": agent.mcp_servers,
         "model": agent.model,
         "metadata": agent.metadata,
@@ -44,13 +54,14 @@ def _agent_response(agent: AgentRecord) -> dict:
         "created_at": agent.created_at,
         "updated_at": agent.updated_at,
     }
+    if can_author_agents(auth.roles):
+        response["system_prompt"] = agent.system_prompt
+    return response
 
 
 @router.post("", status_code=201)
 async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depends(require_auth)):
-
-    if not is_admin(auth):
-        raise HTTPException(status_code=403, detail="Only admin endpoint")
+    _require_author(auth)
 
     agent = await store.create_agent(
         name=body.name,
@@ -60,28 +71,30 @@ async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depend
         metadata=body.metadata,
         allowed_roles=body.allowed_roles,
     )
-    return _agent_response(agent)
+    audit.info("agent created id=%s name=%r by=%s mcp_servers=%s allowed_roles=%s",
+               agent.id, agent.name, auth.user_id, agent.mcp_servers, agent.allowed_roles)
+    return _agent_response(agent, auth)
 
 
 @router.get("")
-async def list_agents(store=Depends(get_store), _=Depends(require_auth)):
+async def list_agents(store=Depends(get_store), auth=Depends(require_auth)):
     agents = await store.list_agents()
-    return [_agent_response(a) for a in agents]
+    return [_agent_response(a, auth) for a in agents]
 
 
 @router.get("/{agent_id}")
-async def get_agent_route(_=Depends(require_auth), agent: AgentRecord = Depends(get_agent)):
-    return _agent_response(agent)
+async def get_agent_route(auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent)):
+    return _agent_response(agent, auth)
 
 
 @router.put("/{agent_id}")
 async def update_agent(body: AgentUpdateRequest, auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
-    if not is_admin(auth):
-        raise HTTPException(status_code=403, detail="Only admin endpoint")
+    _require_author(auth)
 
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
     updated = await store.update_agent(agent.id, **updates)
-    return _agent_response(updated)
+    audit.info("agent updated id=%s by=%s fields=%s", agent.id, auth.user_id, sorted(updates))
+    return _agent_response(updated, auth)
 
 
 @router.delete("/{agent_id}", status_code=204)
@@ -90,6 +103,7 @@ async def delete_agent(auth=Depends(require_auth), agent: AgentRecord = Depends(
         raise HTTPException(status_code=403, detail="Only admin endpoint")
 
     await store.delete_agent(agent.id)
+    audit.info("agent deleted id=%s by=%s", agent.id, auth.user_id)
 
 
 @router.post("/tools/reload")

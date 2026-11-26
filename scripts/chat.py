@@ -91,6 +91,12 @@ def iter_sse_events(lines):
 
 # ── HTTP helpers ──────────────────────────────────────────────────────────────
 
+def ensure_session(client: httpx.Client, base: str, session: str) -> None:
+    """Messages go only to an existing session; create it on first use."""
+    if client.get(f"{base}/sessions/{session}").status_code == 404:
+        client.post(f"{base}/sessions", json={"session_id": session}).raise_for_status()
+
+
 def post_message(client: httpx.Client, base: str, session: str, message: str) -> bool:
     try:
         resp = client.post(f"{base}/chat/{session}/message", json={"message": message})
@@ -303,6 +309,7 @@ def main() -> None:
     print(c("Type your message and press Enter. /cancel to stop a run. Ctrl+C or Ctrl+D to quit.\n", DIM))
 
     with httpx.Client(headers=headers, timeout=30) as client:
+        ensure_session(client, args.base, args.session)
         load_history(client, args.base, args.session)
 
         while True:

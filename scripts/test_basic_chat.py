@@ -16,6 +16,12 @@ SESSION = "s1"
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 
+def ensure_session():
+    """Messages go only to an existing session; create it on first use."""
+    if httpx.get(f"{BASE}/sessions/{SESSION}", headers=HEADERS).status_code == 404:
+        httpx.post(f"{BASE}/sessions", json={"session_id": SESSION}, headers=HEADERS).raise_for_status()
+
+
 def post_message(message: str):
     resp = httpx.post(
         f"{BASE}/chat/{SESSION}/message",
@@ -54,5 +60,6 @@ def read_stream():
 
 if __name__ == "__main__":
     msg = " ".join(sys.argv[1:]) or "What's the weather like in Prague?"
+    ensure_session()
     post_message(msg)
     read_stream()
