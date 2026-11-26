@@ -106,6 +106,7 @@ class SessionStore(Protocol):
         allowed_roles: list[str],
         approver_role: str,
         updated_by: str,
+        risk: str = "",
     ) -> ToolPolicyRecord: ...
     async def delete_tool_role_policy(self, tool_name: str) -> None: ...
 
@@ -486,6 +487,19 @@ class PostgresSessionStore:
             )
         return await self.get_approval(approval_id)
 
+    async def expire_approval(self, approval_id: str) -> bool:
+        """Mark a still-pending approval as timed out. False when a decision
+        got there first, so the caller must use that decision instead."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                text("""
+                    UPDATE approval_requests SET status = 'time_out'
+                    WHERE id = :id AND status = 'pending'
+                """),
+                {"id": approval_id},
+            )
+        return result.rowcount == 1
+
     async def _load_messages(self, session_id: str) -> list[ModelMessage]:
         async with self._engine.connect() as conn:
             rows = await conn.execute(
@@ -533,15 +547,17 @@ class PostgresSessionStore:
         allowed_roles: list[str],
         approver_role: str,
         updated_by: str,
+        risk: str = "",
     ) -> ToolPolicyRecord:
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
-                    INSERT INTO tool_role_policies (tool_name, allowed_roles, approver_role, updated_by)
-                    VALUES (:tool_name, :allowed_roles, :approver_role, :updated_by)
+                    INSERT INTO tool_role_policies (tool_name, allowed_roles, approver_role, risk, updated_by)
+                    VALUES (:tool_name, :allowed_roles, :approver_role, :risk, :updated_by)
                     ON CONFLICT (tool_name) DO UPDATE SET
                         allowed_roles = EXCLUDED.allowed_roles,
                         approver_role = EXCLUDED.approver_role,
+                        risk = EXCLUDED.risk,
                         updated_by = EXCLUDED.updated_by,
                         updated_at = now()
                 """),
@@ -549,6 +565,7 @@ class PostgresSessionStore:
                     "tool_name": tool_name,
                     "allowed_roles": json.dumps(allowed_roles),
                     "approver_role": approver_role,
+                    "risk": risk,
                     "updated_by": updated_by,
                 },
             )
@@ -567,6 +584,7 @@ class PostgresSessionStore:
             tool_name=r["tool_name"],
             allowed_roles=allowed_roles if isinstance(allowed_roles, list) else json.loads(allowed_roles or "[]"),
             approver_role=r["approver_role"] or "",
+            risk=r["risk"] or "",
             updated_at=r["updated_at"],
             updated_by=r["updated_by"],
         )

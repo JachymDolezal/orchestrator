@@ -33,6 +33,7 @@ from api.routes import chat as chat_routes
 from core.session import ApprovalRecord as PendingApproval
 from core.session import Session
 from models.approvals import ApprovalRecord, ApprovalStatus
+from models.tool_policy import ToolPolicyRecord
 
 USER = {"Authorization": "Bearer user-token"}
 MANAGER = {"Authorization": "Bearer manager-token"}
@@ -52,6 +53,12 @@ class FakeStore:
         self.sessions: dict[str, Session] = {}
         self.approvals: dict[str, ApprovalRecord] = {}
         self.resolved: list[str] = []
+        # The administrator's policy store: delete_record is approved by a manager.
+        self.policies = {"delete_record": ToolPolicyRecord(
+            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
+
+    async def get_tool_role_policy(self, tool_name):
+        return self.policies.get(tool_name)
 
     async def get_session(self, session_id):
         return self.sessions.get(session_id)

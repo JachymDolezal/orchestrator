@@ -10,12 +10,15 @@ claims will be checked against approval_request.approver_role.
 """
 
 import asyncio
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Optional
 
 from api.deps import AuthContext, get_store, owns_or_admin, require_auth, get_engine
+from core.engine.tools import audit_decision, expired_outcome, rejection_message, run_approved_call
 from core.session import SessionState
 from models.messages import ModelMessage, Role
 
@@ -108,20 +111,44 @@ async def respond_to_approval(
     if record is None and session.is_busy():
         raise HTTPException(status_code=409, detail="Session is busy try later.")
 
+    # Past expires_at no decision counts. The request is closed as timed out
+    # and the waiting call ends, live or after a restart (T6). The engine's
+    # own timeout normally gets here first; this covers a restart in between.
+    if approval.expires_at is not None and approval.expires_at <= datetime.now(timezone.utc):
+        if await store.expire_approval(approval_id):
+            outcome = expired_outcome()
+            audit_decision(approval, outcome["decision"], outcome["decided_by"],
+                           f"{auth.user_id} answered after expiry")
+            if record is not None:
+                session.approval_set_result(outcome)
+            else:
+                await _resume_with(session, approval, rejection_message(approval.tool_name, outcome), store, engine)
+        raise HTTPException(status_code=409, detail="Approval expired before it was decided.")
+
+    # The administrator may have changed or removed the tool's approver while
+    # the request waited. A decision under the old configuration can then only
+    # close the request: it is recorded as rejected and the tool does not run.
+    current = await store.get_tool_role_policy(approval.tool_name)
+    approver_changed = current is None or current.approver_role != approval.approver_role
+    approved = body.approved and not approver_changed
+
     decided_by=auth.user_id
     # Persist the decision
     _resolved = await store.resolve_approval(
         approval_id=approval_id,
-        approved=body.approved,
+        approved=approved,
         decided_by=decided_by,
         patched_args=body.patched_args,
     )
 
     outcome = {
-        "decision": "approved" if body.approved else "rejected",
+        "decision": "approved" if approved else "rejected",
         "decided_by": decided_by,
         "patched_args": body.patched_args,
     }
+    if approver_changed:
+        outcome["reason"] = "the tool's approver was changed by an administrator while the request waited."
+    audit_decision(approval, outcome["decision"], decided_by, outcome.get("reason", ""))
 
     if record is not None:
         # Normal path: server is still running, engine is suspended on the future
@@ -129,31 +156,31 @@ async def respond_to_approval(
     else:
         # Restart path: server restarted, no live future.
         # Inject the tool result directly into history and relaunch the loop.
-        tool_result = (
-            f"Tool '{approval.tool_name}' executed successfully."
-            if body.approved
-            else f"Tool '{approval.tool_name}' was rejected by {decided_by}."
-        )
-        if body.approved:
-            from core.mcp.client import mcp_client
-            args = body.patched_args or approval.tool_args
-            try:
-                # Forward the ORIGINAL requester's identity, not the
-                # approver's — the live Session is gone after a restart, so
-                # this has to come from the persisted approval record (§3.9).
-                # The session's servers are passed because the tool cache is
-                # empty after a restart and the tool has to be found again.
-                tool_result = await mcp_client.call_tool(
-                    approval.tool_name, args, session.mcp_servers,
-                    user_id=approval.user_id, roles=approval.roles,
-                )
-            except Exception as e:
-                tool_result = f"Tool execution failed: {e}"
+        if approved:
+            # The same path as a live approval (re-check, R6). It runs for the
+            # ORIGINAL requester, not the approver: after a restart that
+            # identity comes from the persisted approval record (§3.9), and
+            # the tool is found on the session's own servers.
+            tool_result, _ = await run_approved_call(
+                approval.tool_name, approval.tool_args, body.patched_args, session.mcp_servers,
+                user_id=approval.user_id, roles=approval.roles, store=store, edited_by="Approver",
+            )
+        else:
+            tool_result = rejection_message(approval.tool_name, outcome)
+        await _resume_with(session, approval, tool_result, store, engine)
 
-        msg = ModelMessage(role=Role.tool, content=tool_result, tool_call_id=approval.call_id)
-        session.messages.append(msg)
-        await store.add_message(session.session_id, msg)
-        session.set_state(SessionState.active)
-        session.agent_task = asyncio.create_task(engine.resume(session, store))
-
+    if approver_changed and body.approved:
+        return JSONResponse(status_code=409, content={"detail": (
+            "Not approved: the tool's approver was changed while the request waited, "
+            "so the request was closed as rejected.")})
     return {"status": "ok", "decision": outcome["decision"]}
+
+
+async def _resume_with(session, approval, tool_result: str, store, engine) -> None:
+    """Restart path: no engine task waits on this approval, so the tool result
+    goes straight into the history and the loop is relaunched."""
+    msg = ModelMessage(role=Role.tool, content=tool_result, tool_call_id=approval.call_id)
+    session.messages.append(msg)
+    await store.add_message(session.session_id, msg)
+    session.set_state(SessionState.active)
+    session.agent_task = asyncio.create_task(engine.resume(session, store))

@@ -46,6 +46,7 @@ from core.mcp import identity
 from core.mcp.client import mcp_client
 from core.session import Session
 from models.approvals import ApprovalRecord, ApprovalStatus
+from models.tool_policy import ToolPolicyRecord
 
 SERVER_A = "http://server-a"
 SERVER_B = "http://server-b"
@@ -265,6 +266,11 @@ class FakeStore:
         self.approvals: dict[str, ApprovalRecord] = {}
         self.resolved: list[str] = []
         self.messages: list = []
+        self.policies = {"delete_record": ToolPolicyRecord(
+            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
+
+    async def get_tool_role_policy(self, tool_name):
+        return self.policies.get(tool_name)
 
     async def get_session(self, session_id):
         return self.sessions.get(session_id)

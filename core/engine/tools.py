@@ -15,8 +15,9 @@ from config import Settings
 from models.approvals import ApprovalRecord
 
 log = logging.getLogger(__name__)
-from core.mcp.client import mcp_client
+from core.mcp.client import mcp_client, root_cause
 from core.session import Session, SessionState
+from models.tool_policy import effective_risk
 from models.events import (
     ApprovalRequestEvent,
     ApprovalRequestPayload,
@@ -30,6 +31,14 @@ from models.events import (
 from models.messages import ModelMessage, Role, ToolCallInfo
 
 settings = Settings()
+audit = logging.getLogger("audit.approval")
+
+
+def audit_decision(approval: ApprovalRecord, decision: str, decided_by: str, reason: str = "") -> None:
+    """One line per closed high-risk approval (R10): who asked, who decided, what."""
+    audit.info("approval=%s tool=%s requester=%s decision=%s by=%s%s",
+               approval.id, approval.tool_name, approval.user_id, decision, decided_by,
+               f" reason={reason!r}" if reason else "")
 
 
 async def handle_tool(
@@ -47,7 +56,9 @@ async def handle_tool(
     call_id = tool_call_buffer["id"]
     tool_name = tool_call_buffer["name"]
     tool_args = json.loads(tool_call_buffer["arguments"] or "{}")
-    risk = risk_map.get(tool_name, "medium")
+    # Decided now, not when the turn started: the stricter of the tool
+    # server's declared tier and the administrator's (S4).
+    risk = effective_risk(risk_map.get(tool_name), await store.get_tool_role_policy(tool_name))
 
     assistant_msg = ModelMessage(
         role=Role.assistant,
@@ -61,14 +72,14 @@ async def handle_tool(
     await store.add_message(session.session_id, assistant_msg)
 
     sid = session.session_id
-    log.info("[%s] tool=%s risk=%s args=%s", sid, tool_name, risk, json.dumps(tool_args)[:200])
+    log.info("[%s] tool=%s user=%s risk=%s args=%s", sid, tool_name, session.user_id, risk, json.dumps(tool_args)[:200])
 
     await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
     if not await mcp_client.is_tool_allowed(tool_name, session.roles, store):
-        log.warning("[%s] tool=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.roles)
+        log.warning("[%s] tool=%s user=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.user_id, session.roles)
         await _record_tool_result(
             session, call_id, tool_name,
             f"Tool '{tool_name}' is not permitted for your role.", store,
@@ -84,16 +95,17 @@ async def handle_tool(
                 result = await mcp_client.call_tool(
                     tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
                 )
-                log.info("[%s] tool=%s OK result=%s", sid, tool_name, str(result)[:200])
+                log.info("[%s] tool=%s user=%s OK result=%s", sid, tool_name, session.user_id, str(result)[:200])
                 is_error = False
             except Exception as e:
-                log.warning("[%s] tool=%s FAILED: %s", sid, tool_name, e)
+                e = root_cause(e)
+                log.warning("[%s] tool=%s user=%s FAILED: %r", sid, tool_name, session.user_id, e)
                 result = f"Tool '{tool_name}' failed: {e}"
                 is_error = True
         elif risk == "medium":
             request_id = str(uuid.uuid4())
             log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
-            result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls)
+            result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls, store)
             log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
         else:  # high
             log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
@@ -126,6 +138,7 @@ async def _confirm_with_user(
     risk: str,
     request_id: str,
     mcp_urls: list[str] | None = None,
+    store=None,
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
@@ -165,27 +178,63 @@ async def _confirm_with_user(
     if decision == "rejected":
         return f"Tool '{tool_name}' was rejected by the user.", False
 
+    return await run_approved_call(
+        tool_name, tool_args, outcome.get("args"), mcp_urls,
+        user_id=session.user_id, roles=session.roles, store=store, edited_by="User",
+    )
 
-    args = outcome["args"] if outcome.get("args") is not None else tool_args
+
+def _edited_args_note(original_args: dict, used_args: dict, edited_by: str) -> str:
+    """Tell the model which arguments a person changed before approving, or ""."""
+    # An edit may add an argument the model did not send, or drop one.
+    changed = {k: v for k, v in used_args.items() if original_args.get(k) != v}
+    removed = [k for k in original_args if k not in used_args]
+    if not (changed or removed):
+        return ""
+    original = {k: original_args[k] for k in [*changed, *removed] if k in original_args}
+    used = {**changed, **{k: None for k in removed}}
+    return (f"[{edited_by} edited args before approving. Original: {json.dumps(original, default=str)}. "
+            f"Used: {json.dumps(used, default=str)}]\n")
+
+
+async def run_approved_call(
+    tool_name: str,
+    tool_args: dict,
+    edited_args: dict | None,
+    mcp_urls: list[str] | None,
+    *,
+    user_id: str | None,
+    roles: list[str],
+    store,
+    edited_by: str,
+) -> tuple[str, bool]:
+    """Run a call a person has approved, for the requester (user_id, roles).
+
+    Shared by the medium- and high-risk paths and by the restart path of
+    POST /approvals/{id}/respond, so all of them re-check the same way (R6):
+    the requester must still be allowed to use the tool when it runs, not only
+    when it was proposed. The policy may have changed while the call waited.
+    """
+    # After a restart the tool cache is empty: list the session's servers so
+    # the re-check and the call can find the tool.
+    if mcp_client.get_tool_policy(tool_name) is None:
+        await mcp_client.list_tools(mcp_urls)
+    if not await mcp_client.is_tool_allowed(tool_name, roles, store):
+        log.warning("tool=%s user=%s DENIED after approval - no longer permitted", tool_name, user_id)
+        return (f"Tool '{tool_name}' was approved, but the requester is no longer "
+                f"allowed to use it, so it did not run."), True
+
+    args = edited_args if edited_args is not None else tool_args
     try:
-        result = await mcp_client.call_tool(
-            tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
-        )
+        result = await mcp_client.call_tool(tool_name, args, mcp_urls, user_id=user_id, roles=roles)
     except Exception as e:
+        e = root_cause(e)
+        log.warning("tool=%s user=%s FAILED after approval: %r", tool_name, user_id, e)
         return f"Tool '{tool_name}' failed: {e}", True
+    log.info("tool=%s user=%s OK after approval result=%s", tool_name, user_id, str(result)[:200])
 
     # The tool has run: nothing below may turn that into a reported failure.
-    if outcome.get("args") is not None:
-        # An edit may add an argument the model did not send, or drop one.
-        changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
-        removed = [k for k in tool_args if k not in args]
-        if changed or removed:
-            original = {k: tool_args[k] for k in [*changed, *removed] if k in tool_args}
-            used = {**changed, **{k: None for k in removed}}
-            note = (f"[User edited args before approving. Original: {json.dumps(original, default=str)}. "
-                    f"Used: {json.dumps(used, default=str)}]\n")
-            result = note + result
-    return result, False
+    return _edited_args_note(tool_args, args, edited_by) + result, False
 
 
 async def _escalate(
@@ -261,9 +310,24 @@ async def _escalate(
         approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
-    # Suspended until POST /approvals/{id}/respond resolves the future.
+    # Suspended until POST /approvals/{id}/respond resolves the future, or
+    # until the request expires: nobody deciding must not hold the session
+    # forever (T6).
+    future = session.approval_record.future
+    timeout = None
+    if approval.expires_at is not None:
+        timeout = max(0.0, (approval.expires_at - datetime.now(timezone.utc)).total_seconds())
     try:
-        outcome: dict = await session.approval_record.future
+        try:
+            outcome: dict = await asyncio.wait_for(asyncio.shield(future), timeout)
+        except asyncio.TimeoutError:
+            if await store.expire_approval(approval.id):
+                outcome = expired_outcome()
+                audit_decision(approval, outcome["decision"], outcome["decided_by"], outcome["reason"])
+            else:
+                # A decision was written just before the timeout fired; its
+                # /respond call is about to resolve the future.
+                outcome = await future
     finally:
         session.approval_record = None
     session.pending_tool_call = None
@@ -277,14 +341,26 @@ async def _escalate(
     )))
 
     if outcome["decision"] != "approved":
-        return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}.", False
+        return rejection_message(tool_name, outcome), False
 
-    args = outcome.get("patched_args") or tool_args
-    try:
-        return await mcp_client.call_tool(
-            tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles), False
-    except Exception as e:
-        return f"Tool '{tool_name}' failed: {e}", True
+    return await run_approved_call(
+        tool_name, tool_args, outcome.get("patched_args"), mcp_urls,
+        user_id=session.user_id, roles=session.roles, store=store, edited_by="Approver",
+    )
+
+
+def expired_outcome() -> dict:
+    return {
+        "decision": "time_out",
+        "decided_by": "system",
+        "reason": "the approval request expired before an approver decided.",
+    }
+
+
+def rejection_message(tool_name: str, outcome: dict) -> str:
+    if outcome.get("reason"):
+        return f"Tool '{tool_name}' did not run: {outcome['reason']}"
+    return f"Tool '{tool_name}' was rejected by {outcome['decided_by']}."
 
 
 async def _fire_webhook(
@@ -294,8 +370,16 @@ async def _fire_webhook(
     tool_args: dict,
     policy: dict,
 ) -> None:
-    #TODO: this should cause a log not simple return
     if not settings.WEBHOOK_URL:
+        log.info("approval=%s tool=%s: no WEBHOOK_URL, the request is visible only "
+                 "through GET /approvals/pending", approval_id, tool_name)
+        return
+    # An unsigned request could not be told apart from a forged one by the
+    # receiver (R7), so none is sent. main.py refuses to start like this;
+    # this guards a secret removed later.
+    if not settings.WEBHOOK_SECRET:
+        log.error("approval=%s tool=%s: WEBHOOK_SECRET is not set, webhook NOT sent",
+                  approval_id, tool_name)
         return
 
     payload = {
@@ -312,19 +396,23 @@ async def _fire_webhook(
     body = json.dumps(payload)
     headers = {"Content-Type": "application/json"}
 
-    if settings.WEBHOOK_SECRET:
-        sig = hmac.new(
-            settings.WEBHOOK_SECRET.encode(),
-            body.encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        headers["X-Signature-SHA256"] = f"sha256={sig}"
+    sig = hmac.new(
+        settings.WEBHOOK_SECRET.encode(),
+        body.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    headers["X-Signature-SHA256"] = f"sha256={sig}"
 
+    # Best effort: a failed delivery never stops the engine, the request stays
+    # pending and visible through GET /approvals/pending. It is logged so an
+    # operator notices approvers are not being told.
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            await client.post(settings.WEBHOOK_URL, content=body, headers=headers)
-    except Exception:
-        pass  # webhook is best-effort; never crash the engine
+            r = await client.post(settings.WEBHOOK_URL, content=body, headers=headers)
+        if r.status_code >= 300:
+            log.warning("approval=%s webhook answered %s", approval_id, r.status_code)
+    except Exception as e:
+        log.warning("approval=%s webhook delivery failed: %s", approval_id, e)
 
 
 async def _record_tool_result(

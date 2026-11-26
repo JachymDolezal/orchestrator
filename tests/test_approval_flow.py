@@ -13,6 +13,10 @@ Spec under test:
   - high risk: the engine waits for POST /approvals/{id}/respond while its own task is
     running (the live path must not answer "session busy"); approve runs the tool
   - high risk: a reject by the approver never runs the tool
+  - an approved call is checked again when it runs (R6): permission removed while it
+    waited → it does not run (medium and high risk)
+  - high risk: an approver changed by the administrator while the call waited closes the
+    request as rejected (409), the tool does not run
   - high risk: the approver role comes from the administrator's policy store, not from
     the tool server; with none configured the call is denied and no approval is created
   - after any decision the session is active again with no pending approval
@@ -22,7 +26,7 @@ Run from the repo root:
 """
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("LLM_API_KEY", "test")
 os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
@@ -53,6 +57,7 @@ class FakeStore:
     def __init__(self):
         self.sessions: dict[str, Session] = {}
         self.approvals: dict[str, ApprovalRecord] = {}
+        self.approval_timeout = 3600.0   # seconds until a new approval expires
         self.messages: list = []
         # The administrator's policy store: the approver of each high-risk tool.
         self.policies: dict[str, ToolPolicyRecord] = {
@@ -77,6 +82,7 @@ class FakeStore:
             approver_role=approver_role, status=ApprovalStatus.pending,
             created_at=datetime.now(timezone.utc), user_id=user_id, roles=roles,
             tool_metadata=tool_metadata,
+            expires_at=datetime.now(timezone.utc) + timedelta(seconds=self.approval_timeout),
         )
         self.approvals[approval.id] = approval
         return approval
@@ -91,15 +97,23 @@ class FakeStore:
         approval.patched_args = patched_args
         return approval
 
+    async def expire_approval(self, approval_id):
+        approval = self.approvals[approval_id]
+        if approval.status != ApprovalStatus.pending:
+            return False
+        approval.status = ApprovalStatus.time_out
+        return True
+
 
 class FakeTools:
     """The MCP side: every tool is allowed and records how it was called."""
 
     def __init__(self):
         self.calls: list[dict] = []
+        self.allowed = True   # what the role check answers; a test flips it while a call waits
 
     async def is_tool_allowed(self, tool_name, roles, store):
-        return True
+        return self.allowed
 
     def get_tool_policy(self, tool_name):
         return {"risk": "high", "approver_role": "manager", "restricted": False}
@@ -329,4 +343,112 @@ def test_high_risk_without_an_approver_in_the_store_is_denied(session, store, mc
     assert store.approvals == {}
     assert mcp.calls == []
     assert "no" in last_tool_result(store).lower() and "approver" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_medium_risk_rechecks_permission_when_the_call_runs(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "medium")
+        mcp.allowed = False   # the administrator removed the user's access meanwhile
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        return await task
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is True
+    assert mcp.calls == []
+    assert "no longer allowed" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_high_risk_rechecks_permission_when_the_call_runs(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval_id,) = store.approvals
+        mcp.allowed = False
+        await respond(store, approval_id, approved=True)
+        return await task
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is True
+    assert mcp.calls == []
+    assert "no longer allowed" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_high_risk_approver_changed_while_waiting_closes_the_request(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval_id,) = store.approvals
+        store.policies["mark_invoice_paid"].approver_role = "finance"
+
+        r = await respond(store, approval_id, approved=True)
+        assert r.status_code == 409
+        return await task, approval_id
+
+    is_error, approval_id = asyncio.run(scenario())
+
+    assert is_error is False          # closed as rejected, not a tool failure
+    assert mcp.calls == []
+    assert store.approvals[approval_id].status == ApprovalStatus.rejected
+    assert "did not run" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_high_risk_edited_args_are_reported_to_the_model(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval_id,) = store.approvals
+        await approvals_routes.respond_to_approval(
+            approval_id,
+            approvals_routes.RespondRequest(approved=True, decided_by=None,
+                                            patched_args={"number": "2026-0104"}),
+            store=store, auth=MANAGER, engine=None,
+        )
+        return await task
+
+    asyncio.run(scenario())
+
+    assert mcp.calls[0]["args"] == {"number": "2026-0104"}
+    assert "Approver edited args" in last_tool_result(store)
+
+
+# ── expiry: nobody deciding must not hold the session forever (T6) ───────────
+
+def test_high_risk_times_out_when_nobody_decides(session, store, mcp):
+    store.approval_timeout = 0.05
+
+    async def scenario():
+        task = await start(session, store, "high")
+        return await asyncio.wait_for(task, 2)
+
+    is_error = asyncio.run(scenario())
+
+    (approval,) = store.approvals.values()
+    assert is_error is False
+    assert mcp.calls == []
+    assert approval.status == ApprovalStatus.time_out
+    assert "expired" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_respond_after_expiry_is_refused_and_ends_the_wait(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval,) = store.approvals.values()
+        # Expired while the server was busy elsewhere: the engine's own timer
+        # has not fired yet, the approver's late answer arrives first.
+        approval.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        with pytest.raises(Exception) as exc:
+            await respond(store, approval.id, approved=True)
+        assert getattr(exc.value, "status_code", None) == 409
+        return await asyncio.wait_for(task, 2), approval
+
+    is_error, approval = asyncio.run(scenario())
+
+    assert is_error is False
+    assert mcp.calls == []
+    assert approval.status == ApprovalStatus.time_out
+    assert "expired" in last_tool_result(store)
     assert_settled(session)

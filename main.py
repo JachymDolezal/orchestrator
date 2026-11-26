@@ -56,6 +56,12 @@ if not settings.AUTH_DISABLED and not settings.OIDC_AUDIENCE:
         settings.OIDC_ISSUER_URL,
     )
 
+if settings.WEBHOOK_URL and not settings.WEBHOOK_SECRET:
+    raise RuntimeError(
+        "WEBHOOK_URL is set but WEBHOOK_SECRET is not — approval webhooks "
+        "would be unsigned, so receivers could not reject forged ones."
+    )
+
 if settings.SERVICE_TOKENS:
     log.info("service tokens configured for: %s", ", ".join(sorted(settings.SERVICE_TOKENS)))
 
