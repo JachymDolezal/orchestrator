@@ -100,7 +100,7 @@ async def handle_tool(
             result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
             log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
     except Exception as e:
-        log.warning(f"s[%s] tool=%s failed to execute - cleaning up",sid,tool_name)
+        log.warning("[%s] tool=%s failed to execute - cleaning up", sid, tool_name, exc_info=True)
         session.set_state(SessionState.active)
         if session.approval_record:
             session.approval_record = None
@@ -129,11 +129,12 @@ async def _confirm_with_user(
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
-    if session.approval_record:
-        session.create_approval_future(
-            request_id=request_id,
-            risk=risk,
-            future=asyncio.get_running_loop().create_future())
+    # Always a fresh record: POST /chat/{id}/confirm resolves exactly this one,
+    # and a leftover from an earlier call must never answer this call.
+    session.create_approval_future(
+        request_id=request_id,
+        risk=risk,
+        future=asyncio.get_running_loop().create_future())
     session.set_state(SessionState.awaiting_user_confirmation)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
@@ -145,12 +146,11 @@ async def _confirm_with_user(
         approver_role="user",
     )))
 
-    # waiting for the tool to be handled
-    if session.approval_record and session.approval_record.future:
+    # Suspended until POST /chat/{id}/confirm resolves the future.
+    try:
         outcome: dict = await session.approval_record.future
+    finally:
         session.approval_record = None
-    else:
-        outcome = {}
 
     session.pending_tool_call = None
     session.set_state(SessionState.active)
@@ -171,18 +171,21 @@ async def _confirm_with_user(
         result = await mcp_client.call_tool(
             tool_name, args, mcp_urls, user_id=session.user_id, roles=session.roles,
         )
-        if outcome.get("args") is not None:
-            #TODO: rework this probably
-            changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
-            if changed:
-                original = {k: tool_args[k] for k in changed}
-                # TODO:
-                # fix json dumps err possibility
-                note = f"[User edited args before approving. Original: {json.dumps(original)}. Used: {json.dumps(changed)}]\n"
-                result = note + result
-        return result, False
     except Exception as e:
         return f"Tool '{tool_name}' failed: {e}", True
+
+    # The tool has run: nothing below may turn that into a reported failure.
+    if outcome.get("args") is not None:
+        # An edit may add an argument the model did not send, or drop one.
+        changed = {k: v for k, v in args.items() if tool_args.get(k) != v}
+        removed = [k for k in tool_args if k not in args]
+        if changed or removed:
+            original = {k: tool_args[k] for k in [*changed, *removed] if k in tool_args}
+            used = {**changed, **{k: None for k in removed}}
+            note = (f"[User edited args before approving. Original: {json.dumps(original, default=str)}. "
+                    f"Used: {json.dumps(used, default=str)}]\n")
+            result = note + result
+    return result, False
 
 
 async def _escalate(
@@ -222,12 +225,13 @@ async def _escalate(
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
-    if session.approval_record:
-        session.create_approval_future(
-            request_id=approval.id,
-            risk=risk,
-            future=asyncio.get_running_loop().create_future()
-        )
+    # Always a fresh record: POST /approvals/{id}/respond resolves it only when
+    # its request_id is this approval's id.
+    session.create_approval_future(
+        request_id=approval.id,
+        risk=risk,
+        future=asyncio.get_running_loop().create_future()
+    )
     session.set_state(SessionState.awaiting_escalation_approval)
 
     await session.emit(ApprovalRequestEvent(data=ApprovalRequestPayload(
@@ -243,11 +247,11 @@ async def _escalate(
         approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
-    if session.approval_record and session.approval_record.future:
+    # Suspended until POST /approvals/{id}/respond resolves the future.
+    try:
         outcome: dict = await session.approval_record.future
-        session.approval_record.future = None
-    else:
-        outcome = {}
+    finally:
+        session.approval_record = None
     session.pending_tool_call = None
     session.pending_approval_id = None
     session.set_state(SessionState.active)
