@@ -99,7 +99,10 @@ async def respond_to_approval(
     if record is not None and (record.request_id != approval_id or record.risk != "high"):
         raise HTTPException(status_code=409, detail="Approval is not the session's pending escalation.")
 
-    if session.is_busy():
+    # Only the restart path (no live record) relaunches the loop, so only it
+    # must find the session idle. On the normal path the engine is running by
+    # design: it is the task suspended on this approval.
+    if record is None and session.is_busy():
         raise HTTPException(status_code=409, detail="Session is busy try later.")
 
     decided_by=auth.user_id
