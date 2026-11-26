@@ -88,6 +88,9 @@ async def respond_to_approval(
     if approval.status != "pending":
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status}.")
 
+    if auth.user_id == approval.user_id:
+        raise HTTPException(status_code=403, detail="User cannot approve themselve.")
+
     if not approval.approver_role in auth.roles:
         raise HTTPException(status_code=403, detail="User is not the approver.")
 
@@ -138,8 +141,11 @@ async def respond_to_approval(
                 # Forward the ORIGINAL requester's identity, not the
                 # approver's — the live Session is gone after a restart, so
                 # this has to come from the persisted approval record (§3.9).
+                # The session's servers are passed because the tool cache is
+                # empty after a restart and the tool has to be found again.
                 tool_result = await mcp_client.call_tool(
-                    approval.tool_name, args, user_id=approval.user_id, roles=approval.roles,
+                    approval.tool_name, args, session.mcp_servers,
+                    user_id=approval.user_id, roles=approval.roles,
                 )
             except Exception as e:
                 tool_result = f"Tool execution failed: {e}"

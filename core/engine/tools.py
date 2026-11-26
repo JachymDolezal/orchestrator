@@ -209,7 +209,21 @@ async def _escalate(
     if policy is None:
         log.warning("[%s] tool=%s escalation aborted - policy unknown (cache invalidated mid-turn?)",session.session_id,tool_name)
         return f"Tool '{tool_name}' is not available", True
-    approver_role = policy.get("approver_role", "")
+
+    # The approver is set by an administrator in the policy store (R8), never
+    # taken from the tool server, which could otherwise name a role its own
+    # operator holds. With no approver configured nobody could ever decide,
+    # so the call is denied instead of waiting forever (T6).
+    stored = await store.get_tool_role_policy(tool_name)
+    approver_role = stored.approver_role if stored is not None else ""
+    if not approver_role:
+        log.warning("[%s] tool=%s DENIED - high risk but no approver_role in the policy store",
+                    session.session_id, tool_name)
+        return (f"Tool '{tool_name}' needs an approver, but none is configured for it. "
+                f"An administrator has to set one before it can be used."), True
+    # What the approval record and the webhook carry: the tool's declared
+    # policy, with the approver the administrator set.
+    policy = {**policy, "approver_role": approver_role}
 
     approval = await store.create_approval(
         session_id=session.session_id,

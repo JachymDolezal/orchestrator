@@ -13,6 +13,8 @@ Spec under test:
   - high risk: the engine waits for POST /approvals/{id}/respond while its own task is
     running (the live path must not answer "session busy"); approve runs the tool
   - high risk: a reject by the approver never runs the tool
+  - high risk: the approver role comes from the administrator's policy store, not from
+    the tool server; with none configured the call is denied and no approval is created
   - after any decision the session is active again with no pending approval
 
 Run from the repo root:
@@ -38,6 +40,7 @@ from core.engine import tools
 from core.session import ApprovalRecord as PendingApproval
 from core.session import Session, SessionState
 from models.approvals import ApprovalRecord, ApprovalStatus
+from models.tool_policy import ToolPolicyRecord
 
 SESSION_ID = "session-1"
 MCP_URLS = ["http://tools"]
@@ -51,6 +54,14 @@ class FakeStore:
         self.sessions: dict[str, Session] = {}
         self.approvals: dict[str, ApprovalRecord] = {}
         self.messages: list = []
+        # The administrator's policy store: the approver of each high-risk tool.
+        self.policies: dict[str, ToolPolicyRecord] = {
+            "mark_invoice_paid": ToolPolicyRecord(
+                tool_name="mark_invoice_paid", allowed_roles=["user"], approver_role="manager"),
+        }
+
+    async def get_tool_role_policy(self, tool_name):
+        return self.policies.get(tool_name)
 
     async def add_message(self, session_id, msg):
         self.messages.append(msg)
@@ -283,3 +294,39 @@ def test_high_risk_cannot_be_confirmed_by_the_session_user(session, store, mcp):
         task.cancel()
 
     asyncio.run(scenario())
+
+
+def test_high_risk_approver_comes_from_the_policy_store(session, store, mcp):
+    """The tool server declares approver_role "manager"; the administrator set "finance"."""
+    store.policies["mark_invoice_paid"].approver_role = "finance"
+
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval,) = store.approvals.values()
+        assert approval.approver_role == "finance"
+        assert approval.tool_metadata["approver_role"] == "finance"
+
+        with pytest.raises(Exception) as exc:      # the server's "manager" cannot decide
+            await respond(store, approval.id, approved=True)
+        assert getattr(exc.value, "status_code", None) == 403
+        assert mcp.calls == []
+        task.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_high_risk_without_an_approver_in_the_store_is_denied(session, store, mcp):
+    """Even though the tool server declares one: only the administrator names approvers."""
+    del store.policies["mark_invoice_paid"]
+
+    async def scenario():
+        call = tool_call()
+        return await tools.handle_tool(session, call, {call["name"]: "high"}, store, session.mcp_servers)
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is True
+    assert store.approvals == {}
+    assert mcp.calls == []
+    assert "no" in last_tool_result(store).lower() and "approver" in last_tool_result(store)
+    assert_settled(session)
