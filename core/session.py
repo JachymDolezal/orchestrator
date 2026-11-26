@@ -6,6 +6,7 @@ from models.events import EventData
 from models.messages import ModelMessage, ToolCallInfo
 from models.plan import Plan
 from enum import Enum
+from dataclasses import dataclass, field
 
 _settings = Settings()
 
@@ -19,6 +20,12 @@ class SessionState(str, Enum):
     cancelled = "cancelled"
     error = "error"
 
+@dataclass
+class ApprovalRecord:
+    request_id: str | None
+    risk: str | None
+    future: Optional[asyncio.Future] = None
+
 class Session:
 
     def __init__(self, session_id: str):
@@ -29,6 +36,7 @@ class Session:
 
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []
+        self.tool_origin_map : list[dict] = []
         self.model: str | None = None
         self.metadata: dict = {}
 
@@ -38,7 +46,8 @@ class Session:
 
         # Set while the engine is paused waiting for user confirmation
         self.pending_tool_call: Optional[ToolCallInfo] = None
-        self.approval_future: Optional[asyncio.Future] = None
+        # todo have approval
+        self.approval_record: Optional[ApprovalRecord] = None
         # Set for high-risk escalations so the /approvals route can resolve the future
         self.pending_approval_id: Optional[str] = None
 
@@ -56,6 +65,25 @@ class Session:
         # Event log for Last-Event-ID replay on reconnect
         self._event_log: list[EventData] = []
         self._event_counter: int = 0
+
+    def create_approval_future(self, request_id, risk, future):
+        self.approval_record = ApprovalRecord(
+            request_id=request_id,
+            risk=risk,
+            future=future
+        )
+
+    def set_approval_future(self, future: asyncio.Future):
+        if self.approval_record:
+            self.approval_record.future=future
+
+    def approval_set_result(self, result: dict):
+        if self.approval_record and self.approval_record.future and not self.approval_record.future.done():
+            self.approval_record.future.set_result(result)
+
+    def approval_record_cancel(self):
+        if self.approval_record and self.approval_record.future and not self.approval_record.future.done():
+            self.approval_record.future.cancel()
 
     def subscribe(self) -> asyncio.Queue:
         """Register a new SSE client. Returns its dedicated queue."""
@@ -93,13 +121,12 @@ class Session:
         """Clear conversation state without dropping connected SSE clients."""
         if self.agent_task and not self.agent_task.done():
             self.agent_task.cancel()
-        if self.approval_future and not self.approval_future.done():
-            self.approval_future.cancel()
+        self.approval_record_cancel()
 
         self.messages = []
         self.state = SessionState.active
         self.pending_tool_call = None
-        self.approval_future = None
+        self.approval_record = None
         self.agent_task = None
         self.plan = None
         self.cancel_requested = False

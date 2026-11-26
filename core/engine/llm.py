@@ -39,7 +39,7 @@ class Agent:
             messages.append({"role": "system", "content": session.system_prompt})
         messages += [m.to_llm_dict() for m in session.messages]
 
-        model = session.model or self.settings.LITELLM_MODEL
+        model = session.model or self.settings.LLM_MODEL
         log.info("[%s] LLM request — model=%s messages=%d tools=%d",
                 session.session_id, model, len(messages), len(tools))
 

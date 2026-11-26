@@ -1,8 +1,12 @@
 """
 Session store — abstracts over in-memory and PostgreSQL backends.
 
-InMemorySessionStore  — default, no external dependency
 PostgresSessionStore  — requires DATABASE_URL to be set
+
+
+TODO:
+    - split the stores to separate files to deslopify it
+    - the postgres store should be refactored to reduce loc and also make it less clunky
 """
 
 from __future__ import annotations
@@ -106,216 +110,6 @@ class SessionStore(Protocol):
     async def delete_tool_role_policy(self, tool_name: str) -> None: ...
 
 
-# ── In-memory store ───────────────────────────────────────────────────────────
-
-class InMemorySessionStore:
-
-    def __init__(self) -> None:
-        self._sessions: dict[str, Session] = {}
-        self._created_at: dict[str, datetime] = {}
-        self._approvals: dict[str, ApprovalRecord] = {}
-        self._agents: dict[str, AgentRecord] = {}
-        self._tool_role_policies: dict[str, ToolPolicyRecord] = {}
-
-    # ── Agent CRUD (in-memory) ────────────────────────────────────────────────
-
-    async def create_agent(
-        self,
-        name: str,
-        system_prompt: str = "",
-        mcp_servers: list[str] | None = None,
-        model: str | None = None,
-        metadata: dict | None = None,
-        allowed_roles: list[str] | None = None,
-    ) -> AgentRecord:
-        agent_id = str(uuid.uuid4())
-        now = datetime.now(timezone.utc)
-        record = AgentRecord(
-            id=agent_id,
-            name=name,
-            system_prompt=system_prompt,
-            mcp_servers=mcp_servers or [],
-            model=model,
-            metadata=metadata or {},
-            allowed_roles=allowed_roles or [],
-            created_at=now,
-            updated_at=now,
-        )
-        self._agents[agent_id] = record
-        return record
-
-    async def get_agent(self, agent_id: str) -> AgentRecord | None:
-        return self._agents.get(agent_id)
-
-    async def list_agents(self) -> list[AgentRecord]:
-        return list(self._agents.values())
-
-    async def update_agent(self, agent_id: str, **fields) -> AgentRecord | None:
-        record = self._agents.get(agent_id)
-        if record is None:
-            return None
-        allowed = {"name", "system_prompt", "mcp_servers", "model", "metadata", "allowed_roles"}
-        for key, value in fields.items():
-            if key in allowed:
-                setattr(record, key, value)
-        record.updated_at = datetime.now(timezone.utc)
-        return record
-
-    async def delete_agent(self, agent_id: str) -> None:
-        self._agents.pop(agent_id, None)
-
-    # ── Session CRUD (in-memory) ──────────────────────────────────────────────
-
-    async def create_session(
-        self,
-        session_id: str | None = None,
-        agent_id: str | None = None,
-        system_prompt: str = "",
-        mcp_servers: list[str] | None = None,
-        model: str | None = None,
-        metadata: dict | None = None,
-        user_id: str | None = None,
-        roles: list[str] | None = None,
-    ) -> Session:
-        sid = session_id or str(uuid.uuid4())
-        session = Session(sid)
-        session.system_prompt = system_prompt
-        session.mcp_servers = mcp_servers or []
-        session.model = model
-        session.metadata = metadata or {}
-        session.user_id = user_id
-        session.roles = roles or []
-        self._sessions[sid] = session
-        self._created_at[sid] = datetime.now(timezone.utc)
-        return session
-
-    async def get_session(self, session_id: str) -> Session | None:
-        return self._sessions.get(session_id)
-
-    async def list_sessions(self, user_id: str | None = None) -> list[SessionSummary]:
-        result = []
-        for sid, s in self._sessions.items():
-            if user_id is not None and s.user_id != user_id:
-                continue
-            preview = next(
-                (m.content[:120] for m in s.messages if m.role == Role.user and m.content),
-                "",
-            )
-            result.append(SessionSummary(
-                session_id=sid,
-                state=s.state,
-                created_at=self._created_at[sid],
-                updated_at=self._created_at[sid],
-                message_count=len(s.messages),
-                preview=preview,
-                user_id=s.user_id,
-            ))
-        result.sort(key=lambda x: x.updated_at or x.created_at, reverse=True)
-        return result
-
-    async def delete_session(self, session_id: str) -> None:
-        self._sessions.pop(session_id, None)
-        self._created_at.pop(session_id, None)
-
-    async def add_message(self, session_id: str, message: ModelMessage) -> None:
-        pass  # in-memory list is managed directly by the caller via session.messages
-
-    async def set_state(self, session_id: str, state: str) -> None:
-        session = self._sessions.get(session_id)
-        if session is not None:
-            session.state = state
-
-    # ── Approval CRUD (in-memory) ─────────────────────────────────────────────
-
-    async def create_approval(
-        self,
-        session_id: str,
-        call_id: str,
-        tool_name: str,
-        tool_args: dict,
-        risk: str,
-        approver_role: str,
-        tool_metadata: dict | None = None,
-        user_id: str | None = None,
-        roles: list[str] | None = None,
-    ) -> ApprovalRecord:
-        approval_id = str(uuid.uuid4())
-        expires_at = None
-        if settings.APPROVAL_TIMEOUT_SECONDS:
-            expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.APPROVAL_TIMEOUT_SECONDS)
-        record = ApprovalRecord(
-            id=approval_id,
-            session_id=session_id,
-            call_id=call_id,
-            tool_name=tool_name,
-            tool_args=tool_args,
-            risk=risk,
-            approver_role=approver_role,
-            status="pending",
-            created_at=datetime.now(timezone.utc),
-            expires_at=expires_at,
-            tool_metadata=tool_metadata or {},
-            user_id=user_id,
-            roles=roles or [],
-        )
-        self._approvals[approval_id] = record
-        return record
-
-    async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
-        return self._approvals.get(approval_id)
-
-    async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]:
-        return [
-            r for r in self._approvals.values()
-            if r.status == "pending" and r.approver_role == approver_role
-        ]
-
-    async def resolve_approval(
-        self,
-        approval_id: str,
-        approved: bool,
-        decided_by: str,
-        patched_args: dict | None = None,
-    ) -> ApprovalRecord | None:
-        record = self._approvals.get(approval_id)
-        if record is None or record.status != ApprovalStatus.pending:
-            return None
-        record.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
-        record.decided_by = decided_by
-        record.patched_args = patched_args
-        return record
-
-    # ── Tool role policy CRUD (in-memory) ─────────────────────────────────────
-
-    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None:
-        return self._tool_role_policies.get(tool_name)
-
-    async def list_tool_role_policies(self) -> list[ToolPolicyRecord]:
-        return list(self._tool_role_policies.values())
-
-    async def set_tool_role_policy(
-        self,
-        tool_name: str,
-        allowed_roles: list[str],
-        approver_role: str,
-        updated_by: str,
-    ) -> ToolPolicyRecord:
-        record = ToolPolicyRecord(
-            tool_name=tool_name,
-            allowed_roles=allowed_roles,
-            approver_role=approver_role,
-            updated_at=datetime.now(timezone.utc),
-            updated_by=updated_by,
-        )
-        self._tool_role_policies[tool_name] = record
-        return record
-
-    async def delete_tool_role_policy(self, tool_name: str) -> None:
-        self._tool_role_policies.pop(tool_name, None)
-
-
-# ── PostgreSQL store ──────────────────────────────────────────────────────────
-
 class PostgresSessionStore:
 
     def __init__(self, database_url: str) -> None:
@@ -325,7 +119,8 @@ class PostgresSessionStore:
         self._cache: dict[str, Session] = {}
 
     async def init(self) -> None:
-        from db.database import init_db
+        from db.database import init_db, wait_for_db
+        await wait_for_db(self._engine)
         await init_db(self._engine)
 
     async def close(self) -> None:

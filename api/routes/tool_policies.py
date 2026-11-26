@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_store, is_admin, require_auth
-from core.mcp import client as mcp_client
+from core.mcp.client import mcp_client
 from models.tool_policy import ToolPolicyRecord
 
 log = logging.getLogger("audit.tool_policy")
@@ -75,8 +75,15 @@ async def set_tool_policy(
     # Fail-closed rule from §3.6: a high-risk tool can never end up allowed
     # without an approver — reject the write here rather than letting it
     # silently become an uncallable/unescalatable tool later.
-    declared = mcp_client.get_tool_policy(tool_name)
-    if declared["risk"] == "high" and not body.approver_role:
+    declared = await mcp_client.resolve_tool_policy(tool_name, store)
+
+    if declared is None:
+        raise HTTPException(
+            status_code=404,
+            detail="The tool is not found"
+        )
+
+    if declared.get("risk") == "high" and not body.approver_role:
         raise HTTPException(
             status_code=400,
             detail="This tool is high-risk — approver_role is required.",

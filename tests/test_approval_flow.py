@@ -1,0 +1,285 @@
+"""Approval flow tests — the engine really suspends on an approval and resumes on the decision.
+
+Unlike test_approval_routing.py, which puts a pending record on the session by hand,
+these tests run the real handle_tool → _confirm_with_user / _escalate path and resolve
+it through the real route handlers, called directly so they share the engine's event loop.
+
+Spec under test:
+  - medium risk: the engine waits for POST /chat/{sid}/confirm; approve runs the tool
+    once with the original args, as the session's user
+  - medium risk: reject never runs the tool and is not a failure
+  - medium risk: edited args are what the tool runs with
+  - medium risk: a leftover approval record from an earlier call does not answer this one
+  - high risk: the engine waits for POST /approvals/{id}/respond while its own task is
+    running (the live path must not answer "session busy"); approve runs the tool
+  - high risk: a reject by the approver never runs the tool
+  - after any decision the session is active again with no pending approval
+
+Run from the repo root:
+    uv run --with pytest python -m pytest tests -v
+"""
+
+import os
+from datetime import datetime, timezone
+
+os.environ.setdefault("LLM_API_KEY", "test")
+os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
+
+import asyncio
+import json
+import uuid
+
+import pytest
+
+from api.deps import AuthContext
+from api.routes import approvals as approvals_routes
+from api.routes import chat as chat_routes
+from core.engine import tools
+from core.session import ApprovalRecord as PendingApproval
+from core.session import Session, SessionState
+from models.approvals import ApprovalRecord, ApprovalStatus
+
+SESSION_ID = "session-1"
+MCP_URLS = ["http://tools"]
+MANAGER = AuthContext(user_id="manager-1", roles=["manager"])
+
+
+class FakeStore:
+    """In-memory stand-in for what handle_tool and the approval routes use."""
+
+    def __init__(self):
+        self.sessions: dict[str, Session] = {}
+        self.approvals: dict[str, ApprovalRecord] = {}
+        self.messages: list = []
+
+    async def add_message(self, session_id, msg):
+        self.messages.append(msg)
+
+    async def get_session(self, session_id):
+        return self.sessions.get(session_id)
+
+    async def create_approval(self, *, session_id, call_id, tool_name, tool_args, risk,
+                              approver_role, tool_metadata, user_id, roles):
+        approval = ApprovalRecord(
+            id=str(uuid.uuid4()), session_id=session_id, call_id=call_id,
+            tool_name=tool_name, tool_args=tool_args, risk=risk,
+            approver_role=approver_role, status=ApprovalStatus.pending,
+            created_at=datetime.now(timezone.utc), user_id=user_id, roles=roles,
+            tool_metadata=tool_metadata,
+        )
+        self.approvals[approval.id] = approval
+        return approval
+
+    async def get_approval(self, approval_id):
+        return self.approvals.get(approval_id)
+
+    async def resolve_approval(self, approval_id, approved, decided_by, patched_args=None):
+        approval = self.approvals[approval_id]
+        approval.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
+        approval.decided_by = decided_by
+        approval.patched_args = patched_args
+        return approval
+
+
+class FakeTools:
+    """The MCP side: every tool is allowed and records how it was called."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    async def is_tool_allowed(self, tool_name, roles, store):
+        return True
+
+    def get_tool_policy(self, tool_name):
+        return {"risk": "high", "approver_role": "manager", "restricted": False}
+
+    async def call_tool(self, name, args, mcp_urls=None, user_id=None, roles=None):
+        self.calls.append({"name": name, "args": args, "mcp_urls": mcp_urls,
+                           "user_id": user_id, "roles": roles})
+        return f"ok:{name}"
+
+
+@pytest.fixture
+def store():
+    return FakeStore()
+
+
+@pytest.fixture
+def mcp(monkeypatch):
+    fake = FakeTools()
+    for name in ("is_tool_allowed", "get_tool_policy", "call_tool"):
+        monkeypatch.setattr(tools.mcp_client, name, getattr(fake, name))
+    return fake
+
+
+@pytest.fixture
+def session(store):
+    session = Session(SESSION_ID)
+    session.user_id = "user-1"
+    session.roles = ["user"]
+    session.mcp_servers = list(MCP_URLS)
+    store.sessions[SESSION_ID] = session
+    return session
+
+
+def tool_call(name="mark_invoice_paid", args=None):
+    return {"id": "call-1", "name": name, "arguments": json.dumps(args or {"number": "2026-0103"})}
+
+
+async def start(session, store, risk, call=None):
+    """Run handle_tool as the engine would (as the session's task) and wait until it
+    is suspended on the approval."""
+    call = call or tool_call()
+    task = asyncio.create_task(
+        tools.handle_tool(session, call, {call["name"]: risk}, store, session.mcp_servers))
+    session.agent_task = task
+    waiting = {"medium": SessionState.awaiting_user_confirmation,
+               "high": SessionState.awaiting_escalation_approval}[risk]
+    for _ in range(100):
+        if session.state == waiting or task.done():
+            break
+        await asyncio.sleep(0)
+    assert not task.done(), f"engine did not wait for the approval: {store.messages[-1].content if store.messages else task.result()}"
+    assert session.state == waiting
+    return task
+
+
+def last_tool_result(store) -> str:
+    return store.messages[-1].content
+
+
+def assert_settled(session):
+    assert session.approval_record is None
+    assert session.pending_tool_call is None
+    assert session.state == SessionState.active
+
+
+# ── medium risk: POST /chat/{sid}/confirm ────────────────────────────────────
+
+def test_medium_risk_waits_for_confirm_and_runs_on_approve(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "medium")
+        assert mcp.calls == []
+        assert session.approval_record is not None and session.approval_record.risk == "medium"
+
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        return await task
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is False
+    assert mcp.calls == [{"name": "mark_invoice_paid", "args": {"number": "2026-0103"},
+                          "mcp_urls": MCP_URLS, "user_id": "user-1", "roles": ["user"]}]
+    assert last_tool_result(store) == "ok:mark_invoice_paid"
+    assert_settled(session)
+
+
+def test_medium_risk_reject_does_not_run_the_tool(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "medium")
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=False), session)
+        return await task
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is False  # a rejection is not a tool failure
+    assert mcp.calls == []
+    assert "rejected" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_medium_risk_runs_with_the_edited_args(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "medium")
+        edited = {"number": "2026-0103", "paid_on": "2026-11-18"}
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True, args=edited), session)
+        return await task
+
+    asyncio.run(scenario())
+
+    assert mcp.calls[0]["args"] == {"number": "2026-0103", "paid_on": "2026-11-18"}
+    assert "User edited args" in last_tool_result(store)
+
+
+def test_medium_risk_does_not_reuse_a_leftover_record(session, store, mcp):
+    """A record left from an earlier call (already resolved) must not stand in for this one."""
+    async def scenario():
+        stale = asyncio.get_running_loop().create_future()
+        stale.set_result({"approved": True, "args": None})
+        session.approval_record = PendingApproval(request_id="old", risk="medium", future=stale)
+
+        task = await start(session, store, "medium")
+        assert mcp.calls == []  # still waiting: the stale approval did not run it
+        assert session.approval_record.request_id != "old"
+
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        return await task
+
+    asyncio.run(scenario())
+
+    assert len(mcp.calls) == 1
+    assert_settled(session)
+
+
+# ── high risk: POST /approvals/{id}/respond ──────────────────────────────────
+
+def respond(store, approval_id, approved):
+    return approvals_routes.respond_to_approval(
+        approval_id,
+        approvals_routes.RespondRequest(approved=approved, decided_by=None),
+        store=store, auth=MANAGER, engine=None,
+    )
+
+
+def test_high_risk_waits_for_the_approver_and_runs_on_approve(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        assert mcp.calls == []
+        (approval_id,) = store.approvals
+        assert session.approval_record.request_id == approval_id
+
+        # The engine's own task is running (it is suspended here): the live path
+        # must resolve it, not refuse with "session busy".
+        assert session.is_busy()
+        r = await respond(store, approval_id, approved=True)
+        assert r["decision"] == "approved"
+        return await task, approval_id
+
+    is_error, approval_id = asyncio.run(scenario())
+
+    assert is_error is False
+    assert mcp.calls == [{"name": "mark_invoice_paid", "args": {"number": "2026-0103"},
+                          "mcp_urls": MCP_URLS, "user_id": "user-1", "roles": ["user"]}]
+    assert store.approvals[approval_id].status == ApprovalStatus.approved
+    assert store.approvals[approval_id].decided_by == "manager-1"
+    assert session.pending_approval_id is None
+    assert_settled(session)
+
+
+def test_high_risk_reject_does_not_run_the_tool(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        (approval_id,) = store.approvals
+        await respond(store, approval_id, approved=False)
+        return await task
+
+    is_error = asyncio.run(scenario())
+
+    assert is_error is False
+    assert mcp.calls == []
+    assert "rejected by manager-1" in last_tool_result(store)
+    assert_settled(session)
+
+
+def test_high_risk_cannot_be_confirmed_by_the_session_user(session, store, mcp):
+    """The medium-risk confirm route must still refuse a live escalation."""
+    async def scenario():
+        task = await start(session, store, "high")
+        with pytest.raises(Exception) as exc:
+            await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        assert getattr(exc.value, "status_code", None) == 400
+        assert mcp.calls == []
+        assert not task.done()
+        task.cancel()
+
+    asyncio.run(scenario())

@@ -1,9 +1,14 @@
 """Async SQLAlchemy engine and table definitions."""
 
 import json
+import asyncio
+import logging
+import time
 
-from sqlalchemy import text
+from sqlalchemy import exc, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+log = logging.getLogger(__name__)
 
 _engine: AsyncEngine | None = None
 
@@ -107,6 +112,26 @@ _CREATE_STATEMENTS = [
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS user_id TEXT",
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'",
 ]
+
+
+async def wait_for_db(engine: AsyncEngine, timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    delay = 0.5
+
+    while True:
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            return
+        except (OSError, exc.OperationalError, exc.InterfaceError) as e:
+            if time.monotonic() + delay > deadline:
+                raise
+            log.warning("database not ready (%s) - retrying in %.1fs", e.__class__.__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5.0)
+
+
+
 
 
 async def init_db(engine: AsyncEngine) -> None:

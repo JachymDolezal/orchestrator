@@ -1,6 +1,6 @@
 # Security Requirements — OAuth2/OIDC + RBAC for Orchestrator Core
 
-Status: **planning — not yet implemented.** This document is a self-contained reference
+Status: **in progress** — the §3 checkboxes track what's done. This document is a self-contained reference
 for implementing real authentication and role-based access control in the orchestrator
 and its MCP servers. It came out of a codebase audit + design discussion; read this doc
 top to bottom if you're picking the work back up cold.
@@ -12,11 +12,15 @@ contract (`core/mcp/client.py` and any MCP server implementation).
 
 ## 1. Current state (why this is needed)
 
+Snapshot from the initial audit, kept for context. Resolved items are marked inline.
+For current progress, see the §3 checkboxes.
+
 An audit of the codebase found:
 
 - **No user identity anywhere.** `api/deps.py::require_auth` checks a single static
   `API_KEY` shared bearer token for the entire app. There's no concept of "who is
-  calling" at any layer.
+  calling" at any layer. **Resolved:** OIDC token verification replaced the static
+  key (§3.1).
 - **No data isolation.** `api/routes/sessions.py::list_sessions` returns every session
   for every caller — no ownership field exists on `Session` or `AgentRecord` to scope by.
 - **No authorization, only approval.** The risk-tiered approval flow in
@@ -31,6 +35,8 @@ An audit of the codebase found:
   the actual resolving user's real roles.
 - **Frontend ships a static secret.** `VITE_ORCHESTRATOR_API_KEY` is baked into the
   browser bundle — visible to any client, and fundamentally can't be per-user.
+  **Resolved:** browsers log in with Auth Code + PKCE, and scripts use client
+  credentials (§3.13).
 
 ---
 
@@ -53,6 +59,11 @@ An audit of the codebase found:
   dashboard, and the orchestrator as its own audience (bearer-only/confidential client,
   or a resource + audience mapper on the dashboard's client scope) so the orchestrator's
   `aud` check confirms a token was actually meant for it.
+- **Machine callers (scripts, CI) use client credentials, never a static key or a
+  user's password.** A separate confidential client (`orchestrator-automation` in the
+  dev realm) has a service account holding the roles it needs, and the same audience
+  mapper. The password grant is disabled on the public dashboard client. Rule: browser =
+  PKCE, server/script = client credentials, static keys nowhere.
 - **Authorization model: RBAC + inline attribute checks — not a policy engine, not
   ReBAC.** Function-level ("can this role call this tool") is plain RBAC, enforced in
   the orchestrator, mapped onto Keycloak roles/composite roles. Object-level ("can this
@@ -139,9 +150,9 @@ An audit of the codebase found:
 - [ ] `api/routes/sessions.py` — scope `list_sessions` / `get_session` /
       `delete_session` to the caller's `user_id`, unless they hold an admin-tier role.
       This closes an active cross-user data leak, not just a hardening item.
-- [ ] Non-owner access to a resource ID returns **404, not 403** — 403 confirms the
+- [x] Non-owner access to a resource ID returns **404, not 403** — 403 confirms the
       resource exists, which is itself information leakage (ID enumeration). Applies to
-      sessions, agents, and any other resource-by-ID route.
+      sessions, agents, and any other resource-by-ID route. Done
 - [ ] `db/database.py` — schema migration for the above.
 
 ### 3.5 Tool metadata declared by the MCP server (small surface, code-owned)
@@ -254,11 +265,55 @@ An audit of the codebase found:
       or in-memory storage with silent refresh via an httpOnly refresh-token cookie.
 
 ### 3.13 Frontend
-- [ ] Replace the static `VITE_ORCHESTRATOR_API_KEY` baked into the JS bundle with a
+- [x] Replace the static `VITE_ORCHESTRATOR_API_KEY` baked into the JS bundle with a
       real login flow (Keycloak Authorization Code + PKCE), so each browser client gets
       its own token.
-- [ ] `POST /sessions` and all subsequent calls send the user's own token; orchestrator
+- [x] `POST /sessions` and all subsequent calls send the user's own token; orchestrator
       validates per request.
+- [x] Disable the password grant (`directAccessGrantsEnabled`) on the public dashboard
+      client — PKCE is the only way a browser gets a token.
+- [x] Non-browser callers (seed scripts, CI) authenticate with client credentials
+      against a confidential client (`orchestrator-automation`) whose service account
+      holds `admin` — see `scripts/seed_test_frontend.sh`.
+- [x] Integration guide (`CLAUDE.md`) documents PKCE + client credentials instead of the
+      static key.
+- [ ] Every existing host-app frontend (e.g. HR module) migrated off the static key.
+
+### 3.14 Tool policy cache — unknown tool means deny
+The declared policy (`risk`, `restricted`, `approver_role`) only exists in the
+in-memory cache in `core/mcp/client.py`, filled by `list_tools`. It is empty after a
+restart or `POST /agents/tools/reload`. The old fallback treated a miss as
+`risk: "medium"`, so `PUT /tool-policies` could save a high-risk tool without an
+`approver_role` (§3.6). Rule: a tool we can't resolve is denied, never defaulted.
+
+- [x] `get_tool_policy` returns `None` for an unknown tool or cold cache instead of a
+      medium-risk default.
+- [x] `resolve_tool_policy` refreshes on a miss (`refresh_known_servers` warms every
+      agent's MCP servers) and looks again. `set_tool_policy` returns 404 if the tool
+      is still unknown.
+- [x] `is_tool_allowed` denies an unknown tool.
+- [x] `_escalate` returns an error result (no approval row, no webhook) if the policy
+      disappeared mid-turn.
+- [ ] Test: with an empty cache, `PUT` a high-risk tool with no approver must get 400,
+      not 200.
+- [ ] `is_tool_allowed` checks the admin role before the unknown-tool check, so an
+      admin session can still call an unknown tool. Admin should bypass role checks,
+      not existence checks.
+- [ ] `call_tool` routes an unknown tool to `urls[0]` (the existing TODO). Together
+      with the `medium` default in `handle_tool`'s `risk_map.get`, an unknown name still
+      runs behind only the user's own confirm. Deny instead.
+- [ ] Unknown and forbidden tools should return the same result to the LLM, so the
+      difference can't be used to discover hidden tool names. The reason goes only to
+      the log.
+- [ ] Drift: the check runs only at write time. If an MCP server later changes a tool
+      to `"risk": "high"`, an existing row with no `approver_role` stays. Decide whether
+      reload should flag these rows or escalation should deny them.
+- [ ] Refresh failure: one unreachable MCP server makes `refresh_known_servers` raise
+      and the write returns 500. Fails closed, but blocks policy writes for tools on
+      healthy servers.
+- [ ] Known gap, accepted: with zero agents, `refresh_known_servers` skips
+      `settings.MCP_SERVER_URL`, so tools on the default server (used by agent-less
+      sessions) can't get a policy until an agent exists. Fails closed (404).
 
 ---
 

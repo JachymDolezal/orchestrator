@@ -1,5 +1,7 @@
 """Shared FastAPI dependencies — auth, store, and session resolution."""
 
+import hashlib
+import hmac
 from dataclasses import dataclass, field
 
 from fastapi import Depends, HTTPException, Request
@@ -23,6 +25,20 @@ class AuthContext:
     user_id: str
     claims: dict = field(default_factory=dict)
     roles: list[str] = field(default_factory=list)
+    # "user" for an OIDC-authenticated person, "service" for a SERVICE_TOKENS caller.
+    kind: str = "user"
+
+
+def _match_service_token(token: str) -> tuple[str, list[str]] | None:
+    """Return (name, roles) of the SERVICE_TOKENS entry whose hash matches
+    `token`, or None. Every entry is compared, with no early exit, so the
+    timing doesn't reveal which entry (if any) matched."""
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    match = None
+    for name, entry in settings.SERVICE_TOKENS.items():
+        if hmac.compare_digest(digest, entry.sha256):
+            match = (name, list(entry.roles))
+    return match
 
 
 def is_admin(auth: AuthContext) -> bool:
@@ -47,6 +63,16 @@ async def require_auth(
             user_id=settings.AUTH_DISABLED_USER_ID,
             roles=settings.AUTH_DISABLED_ROLES,
         )
+        request.state.auth = ctx
+        return ctx
+
+    # Service tokens are checked first: they are not JWTs, so OIDC would
+    # only reject them. The "service:" prefix keeps a service from ever
+    # sharing an identity with an OIDC subject.
+    service = _match_service_token(credentials.credentials)
+    if service is not None:
+        name, roles = service
+        ctx = AuthContext(user_id=f"service:{name}", roles=roles, kind="service")
         request.state.auth = ctx
         return ctx
 

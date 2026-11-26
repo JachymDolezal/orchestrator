@@ -39,16 +39,26 @@ docker compose up -d
 
 **2. Configure environment** — copy and edit `.env`:
 ```
-LITELLM_MODEL=openai/gpt-4o
-LITELLM_API_KEY=sk-...
-API_KEY=dev-secret
+LLM_MODEL=openai/gpt-4o
+LLM_API_KEY=sk-...
 DATABASE_URL=postgresql+asyncpg://orchestrator:orchestrator@localhost:5432/orchestrator
 
 # Optional — high-risk escalation webhook
 WEBHOOK_URL=http://localhost:9000/webhook
 WEBHOOK_SECRET=my-hmac-secret
 APPROVAL_TIMEOUT_SECONDS=3600
+
+# Auth — Keycloak from docker compose (realm "orchestrator")
+OIDC_ISSUER_URL=http://localhost:8080/realms/orchestrator
+OIDC_AUDIENCE=orchestrator-api
+# …or, for a quick local CLI session without Keycloak (refuses to bind non-localhost):
+# AUTH_DISABLED=true
+# HOST_URL=127.0.0.1
 ```
+
+There is no static API key. Browsers log in with Keycloak Authorization Code + PKCE, and
+scripts/CI use the client-credentials grant (`orchestrator-automation` client). See
+"Authentication" in `CLAUDE.md`.
 
 If `DATABASE_URL` is not set the app falls back to an in-memory store (no persistence between restarts).
 
@@ -73,6 +83,8 @@ uv run python main.py
 ```bash
 uv run python scripts/chat.py --session my-session
 ```
+With `AUTH_DISABLED=true`, the CLI's default placeholder token works. With OIDC on, pass a
+real access token via `--token` or `ORCHESTRATOR_TOKEN`.
 
 **7. (Optional) Start the webhook approver** (terminal 4) — handles high-risk escalations:
 ```bash
@@ -144,7 +156,8 @@ POST /approvals/{approval_id}/respond   — approve or reject (called by externa
 ```
 `patched_args` is optional — pass it to override the tool arguments before execution.
 
-All endpoints require `Authorization: Bearer <API_KEY>`.
+All endpoints require `Authorization: Bearer <access_token>`, a Keycloak access token whose
+`aud` includes `orchestrator-api`. With `AUTH_DISABLED=true`, any placeholder bearer is accepted.
 
 ## SSE Events
 
@@ -194,10 +207,14 @@ Supported policy fields:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LITELLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
-| `LITELLM_API_KEY` | *(required)* | Provider or LiteLLM proxy API key |
-| `LITELLM_BASE_URL` | `""` | LiteLLM proxy URL; empty = use provider directly |
-| `API_KEY` | *(required)* | Bearer token for this orchestrator's API |
+| `LLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
+| `LLM_API_KEY` | *(required)* | Provider or LLM proxy API key |
+| `LLM_BASE_URL` | `""` | LLM proxy URL (OpenAI-compatible); empty = use provider directly |
+| `OIDC_ISSUER_URL` | `""` | Keycloak realm URL; required unless `AUTH_DISABLED=true` |
+| `OIDC_AUDIENCE` | `""` | Required `aud` value in access tokens, e.g. `orchestrator-api` |
+| `AUTH_PROVIDER` | `keycloak` | Selects the role mapper (reads `realm_access.roles`) |
+| `AUTH_DISABLED` | `false` | Local dev only — skip token checks; requires `HOST_URL=127.0.0.1` |
+| `AUTH_DISABLED_USER_ID` / `AUTH_DISABLED_ROLES` | `local-dev` / `["admin"]` | Identity assumed when auth is disabled |
 | `MCP_SERVER_URL` | `http://localhost:8001` | MCP server base URL |
 | `DATABASE_URL` | `""` | PostgreSQL URL; empty = in-memory store |
 | `WEBHOOK_URL` | `""` | POST target when a high-risk approval is created |
@@ -229,10 +246,10 @@ orchestrator/
 │   └── approvals.py         — ApprovalRecord dataclass
 ├── core/
 │   ├── session.py           — Session runtime (pub/sub, state, event log)
-│   ├── store.py             — SessionStore protocol + InMemorySessionStore + PostgresSessionStore
+│   ├── store.py             — SessionStore protocol + PostgresSessionStore
 │   ├── engine/
 │   │   ├── loop.py          — main agentic loop (run / resume after restart)
-│   │   ├── llm.py           — LLM streaming via LiteLLM
+│   │   ├── llm.py           — LLM streaming via the OpenAI-compatible provider (core/providers)
 │   │   └── tools.py         — tool execution, approval gating, webhook dispatch
 │   └── mcp/
 │       └── client.py        — MCP Streamable HTTP client + policy parser

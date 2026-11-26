@@ -23,6 +23,7 @@ from api.routes.docs import router as docs_router
 from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
 from api.routes.tool_policies import router as tool_policies_router
+from api.routes.health import router as health_router
 from config import Settings
 
 settings = Settings()
@@ -48,6 +49,16 @@ if settings.AUTH_DISABLED:
         settings.AUTH_DISABLED_USER_ID, settings.AUTH_DISABLED_ROLES,
     )
 
+if not settings.AUTH_DISABLED and not settings.OIDC_AUDIENCE:
+    log.warning(
+        "OIDC_AUDIENCE is not set — any valid token from %s is accepted, "
+        "whichever client it was issued to.",
+        settings.OIDC_ISSUER_URL,
+    )
+
+if settings.SERVICE_TOKENS:
+    log.info("service tokens configured for: %s", ", ".join(sorted(settings.SERVICE_TOKENS)))
+
 if not settings.MCP_IDENTITY_SECRET:
     raise RuntimeError(
         "MCP_IDENTITY_SECRET is not set — the orchestrator cannot sign "
@@ -63,9 +74,7 @@ async def lifespan(app: FastAPI):
         await store.init()
         print(f"[db] connected to postgres")
     else:
-        from core.store import InMemorySessionStore
-        store = InMemorySessionStore()
-        print("[db] using in-memory store (DATABASE_URL not set)")
+        raise RuntimeError("Databse not configured")
 
     app.state.store = store
     yield
@@ -84,6 +93,7 @@ app.include_router(approvals_router, dependencies=_auth_dep)
 app.include_router(docs_router, dependencies=_auth_dep)
 app.include_router(tool_policies_router, dependencies=_auth_dep)
 app.include_router(packages_router)
+app.include_router(health_router)
 
 app.add_middleware(
     CORSMiddleware,
