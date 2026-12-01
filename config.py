@@ -17,8 +17,16 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = ""
     LLM_API_KEY: str
     OIDC_ISSUER_URL: str = ""
+    # Several accepted issuers, comma-separated; takes precedence over
+    # OIDC_ISSUER_URL. Each token is checked against the one it names.
+    OIDC_ISSUER_URLS: str = ""
     OIDC_AUDIENCE: str = ""
+    # How roles are read from a verified token: "keycloak" (realm_access.roles)
+    # or "bailey" (the groups claim, Bailey group slugs).
     AUTH_PROVIDER: str = "keycloak"
+    # AUTH_PROVIDER=bailey: the Bailey group whose members are orchestrator
+    # admins. Empty = no signed-in person is admin (service tokens still can be).
+    BAILEY_ADMIN_GROUP: str = ""
     AUTH_DISABLED: bool = False
     AUTH_DISABLED_USER_ID: str = "local-dev"
     AUTH_DISABLED_ROLES: list[str] = ["admin"]

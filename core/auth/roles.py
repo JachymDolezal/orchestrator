@@ -50,8 +50,34 @@ class KeycloakRoleMapper:
         return [r for r in roles if isinstance(r, str)]
 
 
+class BaileyRoleMapper:
+    """Reads Bailey's `groups` claim: the caller's Bailey group slugs, which
+    the server's own issuer (bailey-auth.<domain>) puts in every app token.
+    Each slug is a role as-is, so tool policies and approvers name Bailey
+    groups ("finance", "finance-approvers").
+
+    Admin comes only from BAILEY_ADMIN_GROUP. The orchestrator's own role
+    names are never taken from a slug: a Bailey group someone happens to name
+    "admin" or "agent-author" must not grant what those roles grant here.
+    """
+
+    _RESERVED = {ADMIN_ROLE, AGENT_AUTHOR_ROLE}
+
+    async def get_roles(self, claims: dict, access_token: str) -> list[str]:
+        groups = claims.get("groups")
+        if not isinstance(groups, list):
+            return []
+        slugs = [g for g in groups if isinstance(g, str) and g]
+        roles = [g for g in slugs if g not in self._RESERVED]
+        admin_group = settings.BAILEY_ADMIN_GROUP
+        if admin_group and admin_group in slugs:
+            roles.append(ADMIN_ROLE)
+        return roles
+
+
 _MAPPERS: dict[str, type[RoleMapper]] = {
     "keycloak": KeycloakRoleMapper,
+    "bailey": BaileyRoleMapper,
 }
 
 
