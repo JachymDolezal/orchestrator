@@ -142,6 +142,7 @@ class Harness:
         self.env = env
         self.idp = env.idp
         self.tools = env.tool_server
+        self.other_tools = env.other_tool_server  # same tool names, another server
         self.webhook = env.webhook
         self.llm = ScriptedLLM()
         self._sessions: dict = {}
@@ -164,8 +165,9 @@ class Harness:
 
         mcp_client._tools_cache.clear()
         mcp_client._policy_cache.clear()
-        mcp_client._tool_origin.clear()
         self.tools.calls.clear()
+        if self.other_tools is not None:
+            self.other_tools.calls.clear()
         self.webhook.received.clear()
 
         self.engine = Engine()
@@ -224,7 +226,8 @@ class Harness:
             return
         self._baseline_set = True
         for tool, roles in self.BASELINE_POLICIES.items():
-            r = await self.api("PUT", f"/tool-policies/{tool}", user="carol", json={"allowed_roles": roles})
+            r = await self.api("PUT", f"/tool-policies/{tool}", user="carol",
+                               params={"server": self.tools.url}, json={"allowed_roles": roles})
             assert r.status_code == 200, r.text
 
     async def default_agent(self) -> str:
@@ -233,9 +236,12 @@ class Harness:
             self._default_agent = await self.create_agent()
         return self._default_agent
 
-    async def set_policy(self, tool: str, allowed_roles: list[str], approver_role: str = "", **extra) -> httpx.Response:
+    async def set_policy(self, tool: str, allowed_roles: list[str], approver_role: str = "",
+                         server: str | None = None, **extra) -> httpx.Response:
+        """A policy for `tool` on `server` (default: the test tool server)."""
         await self.default_agent()
         return await self.api("PUT", f"/tool-policies/{tool}", user="carol",
+                              params={"server": server or self.tools.url},
                               json={"allowed_roles": allowed_roles, "approver_role": approver_role, **extra})
 
     # chat
@@ -333,7 +339,6 @@ class Harness:
         self.store._cache.clear()
         mcp_client._tools_cache.clear()
         mcp_client._policy_cache.clear()
-        mcp_client._tool_origin.clear()
 
     async def sql(self, statement: str, **params):
         from sqlalchemy import text
@@ -344,9 +349,11 @@ class Harness:
 class Environment:
     """Process-wide parts (started once per test run)."""
 
-    def __init__(self, database_url: str, tool_server, webhook: WebhookReceiver, idp: IdentityProvider):
+    def __init__(self, database_url: str, tool_server, webhook: WebhookReceiver, idp: IdentityProvider,
+                 other_tool_server=None):
         self.database_url = database_url
         self.tool_server = tool_server
+        self.other_tool_server = other_tool_server
         self.webhook = webhook
         self.idp = idp
 

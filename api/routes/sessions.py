@@ -66,7 +66,7 @@ async def list_sessions(store=Depends(get_store), auth: AuthContext = Depends(re
 
 
 @router.get("/{session_id}")
-async def get_session_route(session: Session = Depends(_get_session)):
+async def get_session_route(session: Session = Depends(_get_session), store=Depends(get_store)):
     return {
         "session_id": session.session_id,
         "state": session.state,
@@ -77,7 +77,39 @@ async def get_session_route(session: Session = Depends(_get_session)):
             for m in session.messages
             if m.content  # skip tool-call-only messages
         ],
+        "pending_approval": await _pending_approval(session, store),
     }
+
+
+async def _pending_approval(session: Session, store) -> dict | None:
+    """The call the session is waiting on, so a chat opened again later (a
+    reload, another device) can show it: a high-risk request can wait for
+    days, and its requester may withdraw it. A high-risk request is read from
+    the store, so it is there after a restart too; a medium-risk confirmation
+    lives only in the running session."""
+    approval = await store.get_pending_approval_for_session(session.session_id)
+    if approval is not None:
+        return {
+            "request_id": approval.id,
+            "tool": approval.tool_name,
+            "args": approval.tool_args,
+            "risk": approval.risk,
+            "approver_role": approval.approver_role,
+            "created_at": approval.created_at,
+            "expires_at": approval.expires_at,
+        }
+    record, call = session.approval_record, session.pending_tool_call
+    if record is not None and record.risk == "medium" and call is not None:
+        return {
+            "request_id": record.request_id,
+            "tool": call.tool,
+            "args": call.args,
+            "risk": "medium",
+            "approver_role": "",
+            "created_at": None,
+            "expires_at": None,
+        }
+    return None
 
 
 @router.delete("/{session_id}", status_code=204)

@@ -81,9 +81,14 @@ def _parts():
         pytest.skip(f"test database not reachable ({DATABASE_URL}); run scripts/testdb_up.sh")
     tool_server = ToolServer(IDENTITY_SECRET)
     tool_server.start(_free_port())
+    # A second connector offering tools of the same names (another business
+    # process, or another stage of the same one).
+    other_tool_server = ToolServer(IDENTITY_SECRET)
+    other_tool_server.start(_free_port())
     webhook = WebhookReceiver()
-    yield tool_server, webhook, IdentityProvider()
+    yield tool_server, other_tool_server, webhook, IdentityProvider()
     tool_server.stop()
+    other_tool_server.stop()
     webhook.stop()
 
 
@@ -104,15 +109,15 @@ def patch_settings(monkeypatch, **values):
 @pytest.fixture
 def h(_parts, monkeypatch):
     """The integration environment. Use as `h.run(scenario)` with an async scenario(harness)."""
-    tool_server, webhook, idp = _parts
+    tool_server, other_tool_server, webhook, idp = _parts
     for key, value in {**SETTINGS, "WEBHOOK_URL": webhook.url}.items():
         monkeypatch.setenv(key, value if isinstance(value, str) else __import__("json").dumps(value))
     importlib.import_module("main")  # real app; import-time config checks run here
     patch_settings(monkeypatch, **SETTINGS, WEBHOOK_URL=webhook.url)
 
     from core.auth import oidc
-    monkeypatch.setattr(oidc, "_jwks_client", FakeJWKS(idp.public_key))
+    monkeypatch.setattr(oidc, "_jwks_clients", {ISSUER: FakeJWKS(idp.public_key)})
 
-    env = Environment(DATABASE_URL, tool_server, webhook, idp)
+    env = Environment(DATABASE_URL, tool_server, webhook, idp, other_tool_server)
     env.patch_settings = lambda **values: patch_settings(monkeypatch, **values)
     return env

@@ -38,7 +38,8 @@ class MCPClient:
         # Per-URL caches. Keys are MCP server base URLs.
         self._tools_cache: dict[str, list[dict]] = {}
         self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
-        self._tool_origin: dict[str, str] = {}  # tool_name → mcp_url it came from
+        # A tool is (server, name), never a name alone: two servers may offer
+        # tools of the same name, and each is routed and governed on its own.
 
 
 
@@ -143,6 +144,10 @@ class MCPClient:
         An unreachable server is logged and skipped (not cached, so it is retried
         on the next call): it costs that server's tools, not the whole turn.
 
+        A name offered by two of these servers is taken from the first one in
+        the list (the order the agent names its servers), the same server
+        tool_server() routes it to; the model must see each name once.
+
         roles/store: when both are given, the returned tool list is filtered to
         what `roles` may actually call (see is_tool_allowed) — this is the
         "don't even show the LLM a tool it can't use" half of §3.7's two-place
@@ -153,99 +158,108 @@ class MCPClient:
         """
         urls = self._server_urls(mcp_urls)
 
-        merged_tools: list[dict] = []
+        merged: list[tuple[str, dict]] = []   # (server, tool)
         merged_risk: dict[str, str] = {}
 
         for url in urls:
-            if url not in self._tools_cache:
-                try:
-                    tools, policy_map = await self._fetch_tools_from_url(url)
-                except Exception as e:
-                    log.warning("MCP server %s unreachable, skipping its tools: %r", url, root_cause(e))
-                    continue
-                self._tools_cache[url] = tools
-                self._policy_cache[url] = policy_map
-
+            if not await self._ensure_listed(url):
+                continue
             for tool in self._tools_cache[url]:
-                tool_name = tool["function"]["name"]
-                self._tool_origin[tool_name] = url
-
-            merged_tools.extend(self._tools_cache[url])
-            for name, policy in self._policy_cache[url].items():
-                merged_risk[name] = policy["risk"]
+                name = tool["function"]["name"]
+                if name in merged_risk:
+                    log.warning("tool %s is offered by more than one of %s; using the first", name, urls)
+                    continue
+                merged.append((url, tool))
+                merged_risk[name] = self._policy_cache[url].get(name, self._DEFAULT_POLICY)["risk"]
 
         if roles is None or store is None:
-            return merged_tools, merged_risk
+            return [tool for _, tool in merged], merged_risk
 
         allowed_tools = [
-            tool for tool in merged_tools
-            if await self.is_tool_allowed(tool["function"]["name"], roles, store)
+            tool for url, tool in merged
+            if await self.is_tool_allowed(url, tool["function"]["name"], roles, store)
         ]
         return allowed_tools, merged_risk
 
+    async def _ensure_listed(self, url: str) -> bool:
+        """List `url` into the cache if it is not there yet; False if it is unreachable."""
+        if url in self._tools_cache:
+            return True
+        try:
+            tools, policy_map = await self._fetch_tools_from_url(url)
+        except Exception as e:
+            log.warning("MCP server %s unreachable, skipping its tools: %r", url, root_cause(e))
+            return False
+        self._tools_cache[url] = tools
+        self._policy_cache[url] = policy_map
+        return True
 
-    async def is_tool_allowed(self, tool_name: str, roles: list[str], store) -> bool:
+
+    async def is_tool_allowed(self, server: str, tool_name: str, roles: list[str], store) -> bool:
         """
-        True if any of `roles` may call this tool. Admins always pass. Anyone
-        else needs the administrator's policy entry (store.get_tool_role_policy)
-        to list one of their roles, or "*" for any signed-in user. No entry
-        means default-deny: a tool server cannot open its own tool (S4).
+        True if any of `roles` may call `tool_name` on `server`. Admins always
+        pass. Anyone else needs the administrator's policy for that server's
+        tool (store.get_tool_role_policy) to list one of their roles, or "*"
+        for any signed-in user. No entry means default-deny: a tool server
+        cannot open its own tool (S4), nor inherit the policy of a same-named
+        tool on another server.
         See docs/security-requirements.md §3.6/§3.7.
         """
         if is_admin_role(roles):
             return True
 
-        if self.get_tool_policy(tool_name) is None:
+        if self.declared_policy(server, tool_name) is None:
             return False
 
-        record = await store.get_tool_role_policy(tool_name)
+        record = await store.get_tool_role_policy(server, tool_name)
         if record is None:
             return False
         return ANY_ROLE in record.allowed_roles or bool(set(record.allowed_roles) & set(roles))
 
 
-    async def resolve_tool_policy(self, tool_name : str, store) -> dict | None:
-        """
-        Handles the tool policy with refresh of cache if not found in the first fetch
-        """
-        declared = self.get_tool_policy(tool_name)
-
+    async def resolve_tool_policy(self, server: str, tool_name: str, store) -> dict | None:
+        """The declared policy of `tool_name` on `server`, listing the servers
+        the agents use if it is not cached yet. A server no agent uses is never
+        contacted: None."""
+        declared = self.declared_policy(server, tool_name)
         if declared is None:
             await self.refresh_known_servers(store)
-            return self.get_tool_policy(tool_name)
-
+            return self.declared_policy(server, tool_name)
         return declared
 
-    def get_tool_policy(self, tool_name: str) -> dict | None:
-        """
-        Return the full policy dict for a tool.
-        """
-        origin = self._tool_origin.get(tool_name)
-        if origin is None:
-            return None
-        return self._policy_cache.get(origin, {}).get(tool_name, None)
+    def known_tools(self) -> list[tuple[str, str, dict]]:
+        """Every tool currently listed: (name, server URL, declared policy),
+        sorted by name, then server. A name offered by two servers is listed
+        twice. Only what the cache holds; refresh_known_servers first for the
+        full picture."""
+        return sorted(
+            (tool["function"]["name"], url,
+             dict(self._policy_cache.get(url, {}).get(tool["function"]["name"], {})))
+            for url, tools in self._tools_cache.items()
+            for tool in tools
+        )
+
+    def declared_policy(self, server: str, tool_name: str) -> dict | None:
+        """What `server` declares for its tool `tool_name`, or None when that
+        server (as cached) does not offer it."""
+        return self._policy_cache.get(server, {}).get(tool_name)
 
 
-    async def _tool_server(self, name: str, mcp_urls: list[str] | None) -> str:
-        """The MCP server that serves tool `name`: the one its listing came
-        from (`_tool_origin`), re-listing the session's servers once if it is
-        not known yet (e.g. after a restart).
-
-        With `mcp_urls` given (the session's servers), the tool must come from
-        one of them, so a session can never call a same-named tool on another
-        agent's server. Without it (resuming an approval), the recorded origin
-        is used as-is.
-        """
-        allowed = self._server_urls(mcp_urls) if mcp_urls is not None else None
-        origin = self._tool_origin.get(name)
-        if origin is None and allowed:
-            await self.list_tools(allowed)
-            origin = self._tool_origin.get(name)
-        if origin is None:
-            raise LookupError(f"no MCP server provides tool '{name}'")
-        if allowed is not None and origin not in allowed:
-            raise PermissionError(f"tool '{name}' is not served by this session's MCP servers")
-        return origin
+    async def tool_server(self, name: str, mcp_urls: list[str] | None) -> str:
+        """The MCP server that serves tool `name` for a session whose servers
+        are `mcp_urls` (its agent's, else the default): the first of them that
+        offers it, listing them once if none is cached yet (e.g. after a
+        restart). Only these servers are considered, so a session can never
+        reach a same-named tool on another agent's server."""
+        urls = self._server_urls(mcp_urls)
+        for _ in range(2):
+            for url in urls:
+                if self.declared_policy(url, name) is not None:
+                    return url
+            if all(url in self._tools_cache for url in urls):
+                break
+            await self.list_tools(urls)
+        raise LookupError(f"no MCP server of this session provides tool '{name}'")
 
     async def call_tool(
         self,
@@ -254,12 +268,15 @@ class MCPClient:
         mcp_urls: list[str] | None = None,
         user_id: str | None = None,
         roles: list[str] | None = None,
+        server: str | None = None,
     ) -> str:
         """Execute a tool on the MCP server that serves it and return its string result.
 
         mcp_urls: the session's MCP servers (its agent's, else the default) —
         the tool must come from one of them. The server is resolved per tool
-        (see _tool_server), never by joining the list into a URL.
+        (see tool_server), never by joining the list into a URL. `server`, when
+        the caller already resolved it (an approved call runs where it was
+        approved), must be one of them.
 
         user_id/roles: the ORIGINAL requesting user (not an approver, if this
         call is resuming after an escalation) — forwarded as a signed identity
@@ -267,7 +284,12 @@ class MCPClient:
         scoping. Every real call site should pass these; omitting them sends no
         identity header at all rather than an unsigned one.
         """
-        mcp_url = await self._tool_server(name, mcp_urls)
+        if server is None:
+            mcp_url = await self.tool_server(name, mcp_urls)
+        elif server in self._server_urls(mcp_urls):
+            mcp_url = server
+        else:
+            raise PermissionError(f"tool '{name}' is not served by this session's MCP servers")
 
         headers = None
         if user_id is not None:
@@ -292,17 +314,12 @@ class MCPClient:
             self._policy_cache.clear()
         else:
             for url in mcp_urls:
-                if url in self._tools_cache:
-                    # Remove routing entries that pointed to this URL
-                    stale = [name for name, origin in self._tool_origin.items() if origin == url]
-                    for name in stale:
-                        self._tool_origin.pop(name, None)
-                    self._tools_cache.pop(url, None)
-                    self._policy_cache.pop(url, None)
+                self._tools_cache.pop(url, None)
+                self._policy_cache.pop(url, None)
 
 
-# The process-wide client. Its caches (tools, policies, tool origins) must be
-# shared by every caller — the engine lists tools, the tool handler resolves
-# their policy and origin, the reload route invalidates — so callers import this
+# The process-wide client. Its caches (tools and declared policies per server)
+# must be shared by every caller — the engine lists tools, the tool handler
+# resolves their server and policy, the reload route invalidates — so callers import this
 # instance rather than constructing their own.
 mcp_client = MCPClient()

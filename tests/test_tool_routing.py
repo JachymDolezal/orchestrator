@@ -123,7 +123,6 @@ def net(monkeypatch):
     # and no default server.
     monkeypatch.setattr(mcp_client, "_tools_cache", {})
     monkeypatch.setattr(mcp_client, "_policy_cache", {})
-    monkeypatch.setattr(mcp_client, "_tool_origin", {})
     monkeypatch.setattr(mcp_client.settings, "MCP_SERVER_URL", "")
     # Identity assertion = the user_id, so a test can read back whose it is.
     monkeypatch.setattr(identity, "mint_identity_assertion", lambda user_id, roles: user_id)
@@ -175,8 +174,18 @@ def test_tool_from_another_server_is_refused(net):
     net.servers = {SERVER_A: ["list_records"], SERVER_B: ["delete_record"]}
     listing([SERVER_B])  # another agent's session listed SERVER_B
 
-    with pytest.raises(PermissionError):
+    with pytest.raises(LookupError):
         call("delete_record", [SERVER_A])
+    assert net.calls == []
+
+
+def test_a_resolved_server_outside_the_session_is_refused(net):
+    """An approved call names its server; it must still be one of the session's."""
+    net.servers = {SERVER_A: ["list_records"], SERVER_B: ["delete_record"]}
+    listing([SERVER_A, SERVER_B])
+
+    with pytest.raises(PermissionError):
+        asyncio.run(mcp_client.call_tool("delete_record", {}, [SERVER_A], server=SERVER_B))
     assert net.calls == []
 
 
@@ -222,9 +231,8 @@ def test_invalidating_one_server_keeps_the_others(net):
 
     mcp_client.invalidate_cache([SERVER_A])
 
-    assert "list_records" not in mcp_client._tool_origin
-    assert mcp_client._tool_origin["delete_record"] == SERVER_B
-    assert mcp_client.get_tool_policy("delete_record") == {"risk": "low", "restricted": False}
+    assert mcp_client.declared_policy(SERVER_A, "list_records") is None
+    assert mcp_client.declared_policy(SERVER_B, "delete_record") == {"risk": "low", "restricted": False}
 
 
 def test_unreachable_server_is_skipped_and_retried(net):
@@ -243,12 +251,9 @@ def test_no_servers_and_no_default_means_no_tools(net):
     assert net.fetches == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known gap: _tool_origin is keyed by tool name only, so the last listing wins "
-           "across agents. Fix by keying routes and policies by (server, tool).",
-)
 def test_same_tool_name_on_two_agents_routes_per_session(net):
+    """Tools are (server, name): another agent listing a same-named tool does
+    not move this session's calls to its server."""
     net.servers = {SERVER_A: ["search"], SERVER_B: ["search"]}
     listing([SERVER_A])
     listing([SERVER_B])  # another agent's session lists the same tool name
@@ -269,8 +274,9 @@ class FakeStore:
         self.policies = {"delete_record": ToolPolicyRecord(
             tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
 
-    async def get_tool_role_policy(self, tool_name):
-        return self.policies.get(tool_name)
+    async def get_tool_role_policy(self, server, tool_name):
+        # delete_record's policy is for SERVER_B, where it is served.
+        return self.policies.get(tool_name) if server == SERVER_B else None
 
     async def get_session(self, session_id):
         return self.sessions.get(session_id)
@@ -363,3 +369,16 @@ def test_restart_path_busy_session_conflicts(api, net, store, engine):
     assert store.messages == []
     assert net.calls == []
     assert engine.resumed == []
+
+
+def test_restart_path_runs_on_the_server_the_request_recorded(api, net, store, engine):
+    """A request records its tool's server, and the approved call runs there
+    even when the session's first server offers a tool of the same name."""
+    net.servers = {SERVER_A: ["delete_record"], SERVER_B: ["delete_record"]}
+    store.sessions[SESSION_ID] = make_session([SERVER_A, SERVER_B])
+    store.approvals["appr-1"].tool_server = SERVER_B
+
+    r = api.post("/approvals/appr-1/respond", json={"approved": True, "decided_by": None}, headers=MANAGER)
+
+    assert r.status_code == 200
+    assert [url for url, _ in net.connections] == [f"{SERVER_B}/mcp"]

@@ -22,17 +22,18 @@ from api.routes.chat import router as chat_router
 from api.routes.docs import router as docs_router
 from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
-from api.routes.tool_policies import router as tool_policies_router
+from api.routes.tool_policies import router as tool_policies_router, tools_router
 from api.routes.health import router as health_router
 from config import Settings
+from core.auth.oidc import accepted_issuers
 
 settings = Settings()
 
 # Fail closed at startup rather than silently accepting every request:
 # either real OIDC is configured, or auth is explicitly (and loudly) disabled.
-if not settings.AUTH_DISABLED and not settings.OIDC_ISSUER_URL:
+if not settings.AUTH_DISABLED and not accepted_issuers():
     raise RuntimeError(
-        "OIDC_ISSUER_URL is not set and AUTH_DISABLED is not true — "
+        "Neither OIDC_ISSUER_URLS nor OIDC_ISSUER_URL is set and AUTH_DISABLED is not true — "
         "refusing to start with no way to authenticate requests."
     )
 
@@ -49,12 +50,16 @@ if settings.AUTH_DISABLED:
         settings.AUTH_DISABLED_USER_ID, settings.AUTH_DISABLED_ROLES,
     )
 
-if not settings.AUTH_DISABLED and not settings.OIDC_AUDIENCE:
-    log.warning(
-        "OIDC_AUDIENCE is not set — any valid token from %s is accepted, "
-        "whichever client it was issued to.",
-        settings.OIDC_ISSUER_URL,
-    )
+if not settings.AUTH_DISABLED:
+    log.info("accepting tokens from: %s (roles: %s)", ", ".join(accepted_issuers()), settings.AUTH_PROVIDER)
+    if not settings.OIDC_AUDIENCE:
+        log.warning(
+            "OIDC_AUDIENCE is not set — any valid token from %s is accepted, "
+            "whichever client it was issued to.",
+            ", ".join(accepted_issuers()),
+        )
+    if settings.AUTH_PROVIDER == "bailey" and not settings.BAILEY_ADMIN_GROUP:
+        log.warning("BAILEY_ADMIN_GROUP is not set — no signed-in person is an orchestrator admin.")
 
 if settings.WEBHOOK_URL and not settings.WEBHOOK_SECRET:
     raise RuntimeError(
@@ -98,6 +103,7 @@ app.include_router(sessions_router, dependencies=_auth_dep)
 app.include_router(approvals_router, dependencies=_auth_dep)
 app.include_router(docs_router, dependencies=_auth_dep)
 app.include_router(tool_policies_router, dependencies=_auth_dep)
+app.include_router(tools_router, dependencies=_auth_dep)
 app.include_router(packages_router)
 app.include_router(health_router)
 

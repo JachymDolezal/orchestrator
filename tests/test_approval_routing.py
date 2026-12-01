@@ -57,7 +57,7 @@ class FakeStore:
         self.policies = {"delete_record": ToolPolicyRecord(
             tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
 
-    async def get_tool_role_policy(self, tool_name):
+    async def get_tool_role_policy(self, server, tool_name):
         return self.policies.get(tool_name)
 
     async def get_session(self, session_id):

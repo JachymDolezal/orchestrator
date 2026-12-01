@@ -251,6 +251,86 @@ def test_R7_expired_approval_cannot_be_approved(h):
     h.run(scenario)
 
 
+def test_T6_each_tool_sets_how_long_its_requests_wait(h):
+    async def scenario(h):
+        r = await h.set_policy("pay_supplier", ["user"], approver_role="manager", approval_timeout=0)
+        assert r.status_code == 200, r.text
+        assert r.json()["approval_timeout"] == 0
+        sid = await h.start_session("alice")
+        await h.turn(sid, call("pay_supplier", supplier="ACME", amount=5000))
+        (request,) = h.approval_requests(sid)
+        approval = (await h.api("GET", f"/approvals/{request.request_id}", user="bob")).json()
+        assert approval["expires_at"] is None  # 0 = never expires
+
+        r = await h.set_policy("pay_supplier", ["user"], approver_role="manager", approval_timeout=3 * 24 * 3600)
+        assert r.json()["approval_timeout"] == 3 * 24 * 3600
+        r = await h.set_policy("pay_supplier", ["user"], approver_role="manager", approval_timeout=-1)
+        assert r.status_code == 422
+    h.run(scenario)
+
+
+def test_T6_requester_withdraws_and_the_tool_does_not_run(h):
+    async def scenario(h):
+        sid, approval_id = await escalate_payment(h)
+        # A chat opened again later still shows what it waits for.
+        pending = (await h.api("GET", f"/sessions/{sid}", user="alice")).json()["pending_approval"]
+        assert pending["request_id"] == approval_id and pending["tool"] == "pay_supplier"
+        # Nobody else may withdraw it, not even the approver.
+        assert (await h.api("POST", f"/approvals/{approval_id}/withdraw", user="bob")).status_code == 403
+
+        r = await h.api("POST", f"/approvals/{approval_id}/withdraw", user="alice")
+        assert r.status_code == 200, r.text
+        await h.settle(sid, leaving=SessionState.awaiting_escalation_approval)
+
+        assert h.tools.calls_to("pay_supplier") == []
+        approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
+        assert approval["status"] == "withdrawn" and approval["decided_by"] == "alice"
+        assert (await h.respond(approval_id, True, user="bob", sid=sid)).status_code == 409
+        pending = (await h.api("GET", "/approvals/pending", user="bob")).json()
+        assert approval_id not in [p["approval_id"] for p in pending]
+        assert (await h.api("GET", f"/sessions/{sid}", user="alice")).json()["pending_approval"] is None
+    h.run(scenario)
+
+
+def test_T6_the_approver_reads_the_conversation_only_while_it_waits(h):
+    async def scenario(h):
+        sid, approval_id = await escalate_payment(h)
+        r = await h.api("GET", f"/approvals/{approval_id}/conversation", user="bob")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["session_id"] == sid and body["requested_by"] == "alice"
+        roles = {m["role"] for m in body["messages"]}
+        assert body["messages"] and roles <= {"user", "assistant", "tool"} and "system" not in roles
+        (waiting,) = [m for m in body["messages"] if m["role"] == "tool" and m["tool"] == "pay_supplier"]
+        assert waiting["args"] == {"supplier": "ACME", "amount": 5000} and waiting["result"] is None
+        # Not someone outside the approver role.
+        assert (await h.api("GET", f"/approvals/{approval_id}/conversation", user="eve")).status_code == 403
+
+        assert (await h.respond(approval_id, False, user="bob", sid=sid)).status_code == 200
+        await h.settle(sid, leaving=SessionState.awaiting_escalation_approval)
+        # Decided: the approver's access ends, the requester keeps hers.
+        assert (await h.api("GET", f"/approvals/{approval_id}/conversation", user="bob")).status_code == 403
+        assert (await h.api("GET", f"/approvals/{approval_id}/conversation", user="alice")).status_code == 200
+    h.run(scenario)
+
+
+def test_T6_withdraw_after_a_restart_resumes_the_session(h):
+    async def scenario(h):
+        sid, approval_id = await escalate_payment(h)
+        await h.restart()
+        pending = (await h.api("GET", f"/sessions/{sid}", user="alice")).json()["pending_approval"]
+        assert pending["request_id"] == approval_id
+
+        r = await h.api("POST", f"/approvals/{approval_id}/withdraw", user="alice")
+        assert r.status_code == 200, r.text
+        await h.settle(sid)
+
+        assert h.tools.calls_to("pay_supplier") == []
+        approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
+        assert approval["status"] == "withdrawn"
+    h.run(scenario)
+
+
 def test_R7_webhook_is_never_sent_unsigned(h):
     h.patch_settings(WEBHOOK_SECRET="")
 
@@ -283,7 +363,7 @@ def _service_token(h, roles):
 def test_R8_non_admin_cannot_write_tool_policies(h):
     async def scenario(h):
         r = await h.api("PUT", "/tool-policies/change_bank_account", user="alice",
-                        json={"allowed_roles": ["user"], "approver_role": "admin"})
+                        params={"server": h.tools.url}, json={"allowed_roles": ["user"], "approver_role": "admin"})
         assert r.status_code == 403
     h.run(scenario)
 
@@ -293,7 +373,7 @@ def test_R8_agent_author_cannot_write_tool_policies(h):
 
     async def scenario(h):
         r = await h.api("PUT", "/tool-policies/change_bank_account", user=None, headers=headers,
-                        json={"allowed_roles": ["user"], "approver_role": "admin"})
+                        params={"server": h.tools.url}, json={"allowed_roles": ["user"], "approver_role": "admin"})
         assert r.status_code == 403
     h.run(scenario)
 
@@ -314,6 +394,68 @@ def test_R8_policy_changes_are_audited_with_the_admin(h, caplog):
         with caplog.at_level(logging.INFO):
             await h.set_policy("manager_report", ["manager"])
         assert any("manager_report" in r.getMessage() and "carol" in r.getMessage() for r in caplog.records)
+    h.run(scenario)
+
+
+def test_R8_a_policy_belongs_to_the_server_that_serves_the_tool(h):
+    """Two connectors offer read_record. The baseline opens it on the test
+    server only: the other connector's read_record stays closed until an
+    admin sets a policy for that server too."""
+    async def scenario(h):
+        await h.default_agent()
+        other_agent = await h.create_agent(servers=[h.other_tools.url])
+
+        sid = await h.start_session("alice", agent_id=other_agent)
+        await h.turn(sid, call("read_record", record_id="r-1"))
+        assert h.other_tools.calls == [] and h.tools.calls == []
+        assert "not permitted" in h.results(sid)[0]
+
+        listed = (await h.api("GET", "/tools", user="carol")).json()
+        read = {t["server"]: t["policy"] for t in listed if t["tool"] == "read_record"}
+        assert read.keys() == {h.tools.url, h.other_tools.url}
+        assert read[h.tools.url] is not None and read[h.other_tools.url] is None
+
+        assert (await h.set_policy("read_record", ["user"], server=h.other_tools.url)).status_code == 200
+        sid = await h.start_session("alice", agent_id=other_agent)
+        await h.turn(sid, call("read_record", record_id="r-1"))
+        assert [c["tool"] for c in h.other_tools.calls] == ["read_record"]
+        assert h.tools.calls == []
+    h.run(scenario)
+
+
+def test_R8_a_policy_needs_its_server(h):
+    async def scenario(h):
+        await h.default_agent()
+        r = await h.api("PUT", "/tool-policies/read_record", user="carol", json={"allowed_roles": ["user"]})
+        assert r.status_code == 422
+        # A server no agent uses is never contacted, and gets no policy.
+        r = await h.api("PUT", "/tool-policies/read_record", user="carol",
+                        params={"server": "http://127.0.0.1:1"}, json={"allowed_roles": ["user"]})
+        assert r.status_code == 404
+    h.run(scenario)
+
+
+def test_R8_a_policy_from_before_servers_applies_to_nothing_but_is_shown(h):
+    async def scenario(h):
+        await h.default_agent()
+        await h.sql("INSERT INTO tool_role_policies (server, tool_name, allowed_roles, approver_role) "
+                    "VALUES ('', 'manager_report', '[\"user\"]', '')")
+        listed = (await h.api("GET", "/tools", user="carol")).json()
+        (report,) = [t for t in listed if t["tool"] == "manager_report"]
+        assert report["policy"] is None
+        assert report["previous_policy"]["allowed_roles"] == ["user"]
+
+        sid = await h.start_session("alice")
+        await h.turn(sid, call("manager_report"))
+        assert h.tools.calls_to("manager_report") == []
+    h.run(scenario)
+
+
+def test_T6_a_request_records_the_server_of_its_tool(h):
+    async def scenario(h):
+        _, approval_id = await escalate_payment(h)
+        row = (await h.sql("SELECT tool_server FROM approval_requests WHERE id = :id", id=approval_id)).one()
+        assert row.tool_server == h.tools.url
     h.run(scenario)
 
 
@@ -409,4 +551,40 @@ def test_system_prompt_is_hidden_from_non_admins(h):
         await h.create_agent()
         agents = (await h.api("GET", "/agents", user="alice")).json()
         assert all(not a.get("system_prompt") for a in agents)
+    h.run(scenario)
+
+
+# ── Admin and approver views (the Bailey dialog) ─────────────────────────────
+
+def test_admin_lists_tools_with_their_policy_and_effective_risk(h):
+    async def scenario(h):
+        await h.set_policy("quick_transfer", ["user"], approver_role="manager", risk="high")
+        r = await h.api("GET", "/tools", user="carol")
+        assert r.status_code == 200, r.text
+        tools = {t["tool"]: t for t in r.json()}
+
+        assert tools["quick_transfer"]["declared_risk"] == "low"
+        assert tools["quick_transfer"]["risk"] == "high"
+        assert tools["quick_transfer"]["policy"]["approver_role"] == "manager"
+        assert tools["quick_transfer"]["server"] == h.tools.url
+        assert tools["open_tool"]["policy"] is None   # declared open, still closed
+    h.run(scenario)
+
+
+def test_only_admins_list_tools(h):
+    async def scenario(h):
+        await h.default_agent()
+        assert (await h.api("GET", "/tools", user="alice")).status_code == 403
+    h.run(scenario)
+
+
+def test_pending_approvals_without_a_role_are_those_of_all_the_callers_roles(h):
+    async def scenario(h):
+        sid, approval_id = await escalate_payment(h)
+
+        mine = (await h.api("GET", "/approvals/pending", user="bob")).json()
+        assert [a["approval_id"] for a in mine] == [approval_id]
+        assert mine[0]["requested_by"] == "alice" and mine[0]["own_request"] is False
+
+        assert (await h.api("GET", "/approvals/pending", user="alice")).json() == []
     h.run(scenario)

@@ -53,7 +53,7 @@ class ApprovalRequestPayload(BaseModel):
 
 class ApprovalResolvedPayload(BaseModel):
     request_id: str
-    decision: str   # "approved" | "rejected" | "time_out"
+    decision: str   # "approved" | "rejected" | "time_out" | "withdrawn"
     decided_by: str
 
 

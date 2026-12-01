@@ -42,29 +42,38 @@ def test_effective_risk_is_the_stricter_tier(declared, admin, expected):
     assert effective_risk(declared, admin) == expected
 
 
+SERVER = "http://tools"
+OTHER_SERVER = "http://other-tools"
+
+
 class PolicyStore:
+    """Policies for tools on SERVER, keyed (server, name) like the real store."""
+
     def __init__(self, **policies):
-        self.policies = {name: ToolPolicyRecord(tool_name=name, allowed_roles=roles)
+        self.policies = {(SERVER, name): ToolPolicyRecord(tool_name=name, server=SERVER, allowed_roles=roles)
                          for name, roles in policies.items()}
 
-    async def get_tool_role_policy(self, name):
-        return self.policies.get(name)
+    async def get_tool_role_policy(self, server, name):
+        return self.policies.get((server, name))
 
 
 @pytest.fixture
 def client():
     c = MCPClient()
-    c._tool_origin = {"open_tool": "http://tools", "hr_tool": "http://tools", "public_tool": "http://tools"}
-    c._policy_cache = {"http://tools": {
-        "open_tool": {"risk": "low", "restricted": False},
-        "hr_tool": {"risk": "low"},
-        "public_tool": {"risk": "low"},
-    }}
+    c._policy_cache = {
+        SERVER: {
+            "open_tool": {"risk": "low", "restricted": False},
+            "hr_tool": {"risk": "low"},
+            "public_tool": {"risk": "low"},
+        },
+        # Another connector offering a tool of the same name.
+        OTHER_SERVER: {"hr_tool": {"risk": "low"}},
+    }
     return c
 
 
-def allowed(client, tool, roles, store):
-    return asyncio.run(client.is_tool_allowed(tool, roles, store))
+def allowed(client, tool, roles, store, server=SERVER):
+    return asyncio.run(client.is_tool_allowed(server, tool, roles, store))
 
 
 def test_restricted_false_from_the_tool_server_opens_nothing(client):
@@ -100,3 +109,10 @@ def test_root_cause_unwraps_nested_exception_groups():
     wrapped = ExceptionGroup("unhandled errors in a TaskGroup", [ExceptionGroup("inner", [inner])])
     assert root_cause(wrapped) is inner
     assert root_cause(inner) is inner
+
+
+def test_a_same_named_tool_on_another_server_does_not_inherit_the_policy(client):
+    """A policy belongs to (server, tool): another connector's hr_tool stays closed."""
+    store = PolicyStore(hr_tool=["hr"])
+    assert allowed(client, "hr_tool", ["hr"], store) is True
+    assert allowed(client, "hr_tool", ["hr"], store, server=OTHER_SERVER) is False

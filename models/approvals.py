@@ -9,6 +9,7 @@ class ApprovalStatus(str, Enum):
     approved = "approved"
     rejected = "rejected"
     time_out = "time_out"
+    withdrawn = "withdrawn"
 
 @dataclass
 class ApprovalRecord:
@@ -27,6 +28,9 @@ class ApprovalRecord:
     decided_by: Optional[str] = None
     patched_args: Optional[dict] = None
     expires_at: Optional[datetime] = None
+    # The MCP server the tool is served from: its policy and the server the
+    # approved call runs on. "" for a request made before this was recorded.
+    tool_server: str = ""
     # Full policy metadata from the tool's ::policy:: annotation.
     # Not persisted to DB — re-derived from the MCP server on resume.
     tool_metadata: dict = field(default_factory=dict)

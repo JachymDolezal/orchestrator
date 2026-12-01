@@ -92,7 +92,8 @@ _CREATE_STATEMENTS = [
     """,
     """
     CREATE TABLE IF NOT EXISTS tool_role_policies (
-        tool_name     TEXT        PRIMARY KEY,
+        tool_name     TEXT        NOT NULL,
+        server        TEXT        NOT NULL DEFAULT '',
         allowed_roles JSONB       NOT NULL DEFAULT '[]',
         approver_role TEXT        NOT NULL DEFAULT '',
         updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -112,6 +113,14 @@ _CREATE_STATEMENTS = [
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS user_id TEXT",
     "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS roles JSONB NOT NULL DEFAULT '[]'",
     "ALTER TABLE tool_role_policies ADD COLUMN IF NOT EXISTS risk TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tool_role_policies ADD COLUMN IF NOT EXISTS approval_timeout INTEGER",
+    # A policy is per (server, tool). Rows from before keep server '' and
+    # apply to nothing: which server they meant is unknown, and guessing would
+    # hand one connector's policy to another's same-named tool.
+    "ALTER TABLE tool_role_policies ADD COLUMN IF NOT EXISTS server TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tool_role_policies DROP CONSTRAINT IF EXISTS tool_role_policies_pkey",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_tool_policies_server_tool ON tool_role_policies (server, tool_name)",
+    "ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS tool_server TEXT NOT NULL DEFAULT ''",
 ]
 
 

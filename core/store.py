@@ -87,9 +87,12 @@ class SessionStore(Protocol):
         tool_metadata: dict | None = None,
         user_id: str | None = None,
         roles: list[str] | None = None,
+        timeout_seconds: int | None = None,
+        tool_server: str = "",
     ) -> ApprovalRecord: ...
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None: ...
     async def list_pending_approvals(self, approver_role: str) -> list[ApprovalRecord]: ...
+    async def get_pending_approval_for_session(self, session_id: str) -> ApprovalRecord | None: ...
     async def resolve_approval(
         self,
         approval_id: str,
@@ -97,18 +100,22 @@ class SessionStore(Protocol):
         decided_by: str,
         patched_args: dict | None = None,
     ) -> ApprovalRecord | None: ...
+    async def expire_approval(self, approval_id: str) -> bool: ...
+    async def withdraw_approval(self, approval_id: str, withdrawn_by: str) -> bool: ...
 
-    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None: ...
+    async def get_tool_role_policy(self, server: str, tool_name: str) -> ToolPolicyRecord | None: ...
     async def list_tool_role_policies(self) -> list[ToolPolicyRecord]: ...
     async def set_tool_role_policy(
         self,
+        server: str,
         tool_name: str,
         allowed_roles: list[str],
         approver_role: str,
         updated_by: str,
         risk: str = "",
+        approval_timeout: int | None = None,
     ) -> ToolPolicyRecord: ...
-    async def delete_tool_role_policy(self, tool_name: str) -> None: ...
+    async def delete_tool_role_policy(self, server: str, tool_name: str) -> None: ...
 
 
 class PostgresSessionStore:
@@ -384,24 +391,33 @@ class PostgresSessionStore:
         tool_metadata: dict | None = None,
         user_id: str | None = None,
         roles: list[str] | None = None,
+        timeout_seconds: int | None = None,
+        tool_server: str = "",
     ) -> ApprovalRecord:
+        """timeout_seconds: the tool's own approval timeout from its policy;
+        None falls back to APPROVAL_TIMEOUT_SECONDS, 0 means it never expires."""
         approval_id = str(uuid.uuid4())
+        if timeout_seconds is None:
+            timeout_seconds = settings.APPROVAL_TIMEOUT_SECONDS
         expires_at = None
-        if settings.APPROVAL_TIMEOUT_SECONDS:
-            expires_at = datetime.now(timezone.utc) + timedelta(seconds=settings.APPROVAL_TIMEOUT_SECONDS)
+        if timeout_seconds:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
                     INSERT INTO approval_requests
-                        (id, session_id, call_id, tool_name, tool_args, risk, approver_role, expires_at, user_id, roles)
+                        (id, session_id, call_id, tool_name, tool_server, tool_args, risk, approver_role,
+                         expires_at, user_id, roles)
                     VALUES
-                        (:id, :session_id, :call_id, :tool_name, :tool_args, :risk, :approver_role, :expires_at, :user_id, :roles)
+                        (:id, :session_id, :call_id, :tool_name, :tool_server, :tool_args, :risk, :approver_role,
+                         :expires_at, :user_id, :roles)
                 """),
                 {
                     "id": approval_id,
                     "session_id": session_id,
                     "call_id": call_id,
                     "tool_name": tool_name,
+                    "tool_server": tool_server,
                     "tool_args": json.dumps(tool_args),
                     "risk": risk,
                     "approver_role": approver_role,
@@ -424,6 +440,7 @@ class PostgresSessionStore:
             tool_metadata=tool_metadata or {},
             user_id=user_id,
             roles=roles or [],
+            tool_server=tool_server,
         )
 
     async def get_approval(self, approval_id: str) -> ApprovalRecord | None:
@@ -450,6 +467,20 @@ class PostgresSessionStore:
             records = rows.mappings().fetchall()
         return [self._row_to_approval(r) for r in records]
 
+    async def get_pending_approval_for_session(self, session_id: str) -> ApprovalRecord | None:
+        """The session's high-risk request still waiting for a decision, if any."""
+        async with self._engine.connect() as conn:
+            rows = await conn.execute(
+                text("""
+                    SELECT * FROM approval_requests
+                    WHERE session_id = :sid AND status = 'pending'
+                    ORDER BY created_at DESC LIMIT 1
+                """),
+                {"sid": session_id},
+            )
+            record = rows.mappings().first()
+        return self._row_to_approval(record) if record is not None else None
+
     def _row_to_approval(self, r) -> ApprovalRecord:
         roles = r["roles"] if "roles" in r.keys() else []
         return ApprovalRecord(
@@ -460,6 +491,7 @@ class PostgresSessionStore:
             patched_args=r["patched_args"], expires_at=r["expires_at"],
             user_id=r["user_id"] if "user_id" in r.keys() else None,
             roles=roles if isinstance(roles, list) else json.loads(roles or "[]"),
+            tool_server=r["tool_server"] if "tool_server" in r.keys() else "",
         )
 
     async def resolve_approval(
@@ -500,6 +532,19 @@ class PostgresSessionStore:
             )
         return result.rowcount == 1
 
+    async def withdraw_approval(self, approval_id: str, withdrawn_by: str) -> bool:
+        """Mark a still-pending approval as withdrawn by its requester. False
+        when a decision or the expiry got there first."""
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                text("""
+                    UPDATE approval_requests SET status = 'withdrawn', decided_by = :by
+                    WHERE id = :id AND status = 'pending'
+                """),
+                {"id": approval_id, "by": withdrawn_by},
+            )
+        return result.rowcount == 1
+
     async def _load_messages(self, session_id: str) -> list[ModelMessage]:
         async with self._engine.connect() as conn:
             rows = await conn.execute(
@@ -524,11 +569,13 @@ class PostgresSessionStore:
 
     # ── Tool role policy CRUD (postgres) ──────────────────────────────────────
 
-    async def get_tool_role_policy(self, tool_name: str) -> ToolPolicyRecord | None:
+    async def get_tool_role_policy(self, server: str, tool_name: str) -> ToolPolicyRecord | None:
+        if not server:
+            return None  # a policy belongs to a server; '' rows apply to nothing
         async with self._engine.connect() as conn:
             rows = await conn.execute(
-                text("SELECT * FROM tool_role_policies WHERE tool_name = :tool_name"),
-                {"tool_name": tool_name},
+                text("SELECT * FROM tool_role_policies WHERE server = :server AND tool_name = :tool_name"),
+                {"server": server, "tool_name": tool_name},
             )
             record = rows.mappings().first()
         if record is None:
@@ -537,54 +584,64 @@ class PostgresSessionStore:
 
     async def list_tool_role_policies(self) -> list[ToolPolicyRecord]:
         async with self._engine.connect() as conn:
-            rows = await conn.execute(text("SELECT * FROM tool_role_policies ORDER BY tool_name"))
+            rows = await conn.execute(text("SELECT * FROM tool_role_policies ORDER BY tool_name, server"))
             records = rows.mappings().fetchall()
         return [self._row_to_tool_policy(r) for r in records]
 
     async def set_tool_role_policy(
         self,
+        server: str,
         tool_name: str,
         allowed_roles: list[str],
         approver_role: str,
         updated_by: str,
         risk: str = "",
+        approval_timeout: int | None = None,
     ) -> ToolPolicyRecord:
+        if not server:
+            raise ValueError("a tool policy needs the server the tool is served from")
         async with self._engine.begin() as conn:
             await conn.execute(
                 text("""
-                    INSERT INTO tool_role_policies (tool_name, allowed_roles, approver_role, risk, updated_by)
-                    VALUES (:tool_name, :allowed_roles, :approver_role, :risk, :updated_by)
-                    ON CONFLICT (tool_name) DO UPDATE SET
+                    INSERT INTO tool_role_policies
+                        (server, tool_name, allowed_roles, approver_role, risk, approval_timeout, updated_by)
+                    VALUES (:server, :tool_name, :allowed_roles, :approver_role, :risk, :approval_timeout, :updated_by)
+                    ON CONFLICT (server, tool_name) DO UPDATE SET
                         allowed_roles = EXCLUDED.allowed_roles,
                         approver_role = EXCLUDED.approver_role,
                         risk = EXCLUDED.risk,
+                        approval_timeout = EXCLUDED.approval_timeout,
                         updated_by = EXCLUDED.updated_by,
                         updated_at = now()
                 """),
                 {
+                    "server": server,
                     "tool_name": tool_name,
                     "allowed_roles": json.dumps(allowed_roles),
                     "approver_role": approver_role,
                     "risk": risk,
+                    "approval_timeout": approval_timeout,
                     "updated_by": updated_by,
                 },
             )
-        return await self.get_tool_role_policy(tool_name)
+        return await self.get_tool_role_policy(server, tool_name)
 
-    async def delete_tool_role_policy(self, tool_name: str) -> None:
+    async def delete_tool_role_policy(self, server: str, tool_name: str) -> None:
         async with self._engine.begin() as conn:
             await conn.execute(
-                text("DELETE FROM tool_role_policies WHERE tool_name = :tool_name"),
-                {"tool_name": tool_name},
+                text("DELETE FROM tool_role_policies WHERE server = :server AND tool_name = :tool_name"),
+                {"server": server, "tool_name": tool_name},
             )
 
     def _row_to_tool_policy(self, r) -> ToolPolicyRecord:
         allowed_roles = r["allowed_roles"]
         return ToolPolicyRecord(
             tool_name=r["tool_name"],
+            server=r["server"] if "server" in r.keys() else "",
             allowed_roles=allowed_roles if isinstance(allowed_roles, list) else json.loads(allowed_roles or "[]"),
             approver_role=r["approver_role"] or "",
             risk=r["risk"] or "",
+            approval_timeout=r["approval_timeout"] if "approval_timeout" in r.keys() else None,
             updated_at=r["updated_at"],
             updated_by=r["updated_by"],
         )

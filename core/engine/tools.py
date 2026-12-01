@@ -36,8 +36,8 @@ audit = logging.getLogger("audit.approval")
 
 def audit_decision(approval: ApprovalRecord, decision: str, decided_by: str, reason: str = "") -> None:
     """One line per closed high-risk approval (R10): who asked, who decided, what."""
-    audit.info("approval=%s tool=%s requester=%s decision=%s by=%s%s",
-               approval.id, approval.tool_name, approval.user_id, decision, decided_by,
+    audit.info("approval=%s tool=%s server=%s requester=%s decision=%s by=%s%s",
+               approval.id, approval.tool_name, approval.tool_server or "-", approval.user_id, decision, decided_by,
                f" reason={reason!r}" if reason else "")
 
 
@@ -56,9 +56,16 @@ async def handle_tool(
     call_id = tool_call_buffer["id"]
     tool_name = tool_call_buffer["name"]
     tool_args = json.loads(tool_call_buffer["arguments"] or "{}")
+    # The tool is (server, name): the session's server that offers it decides
+    # whose policy applies. None when no server of the session offers it.
+    try:
+        server = await mcp_client.tool_server(tool_name, mcp_urls)
+    except LookupError:
+        server = None
     # Decided now, not when the turn started: the stricter of the tool
     # server's declared tier and the administrator's (S4).
-    risk = effective_risk(risk_map.get(tool_name), await store.get_tool_role_policy(tool_name))
+    stored = await store.get_tool_role_policy(server, tool_name) if server else None
+    risk = effective_risk(risk_map.get(tool_name), stored)
 
     assistant_msg = ModelMessage(
         role=Role.assistant,
@@ -78,7 +85,16 @@ async def handle_tool(
         call_id=call_id, tool=tool_name, args=tool_args,
     )))
 
-    if not await mcp_client.is_tool_allowed(tool_name, session.roles, store):
+    if server is None:
+        # The same answer as a forbidden tool: the model (and whoever steers
+        # it) must not learn which tool names exist.
+        log.warning("[%s] tool=%s user=%s BLOCKED — no server of this session offers it", sid, tool_name, session.user_id)
+        await _record_tool_result(
+            session, call_id, tool_name, f"Tool '{tool_name}' is not permitted for your role.", store,
+        )
+        return True
+
+    if not await mcp_client.is_tool_allowed(server, tool_name, session.roles, store):
         log.warning("[%s] tool=%s user=%s BLOCKED — roles=%s not permitted", sid, tool_name, session.user_id, session.roles)
         await _record_tool_result(
             session, call_id, tool_name,
@@ -94,6 +110,7 @@ async def handle_tool(
             try:
                 result = await mcp_client.call_tool(
                     tool_name, tool_args, mcp_urls, user_id=session.user_id, roles=session.roles,
+                    server=server,
                 )
                 log.info("[%s] tool=%s user=%s OK result=%s", sid, tool_name, session.user_id, str(result)[:200])
                 is_error = False
@@ -105,11 +122,12 @@ async def handle_tool(
         elif risk == "medium":
             request_id = str(uuid.uuid4())
             log.info("[%s] tool=%s PAUSED — waiting for user confirmation (request_id=%s)", sid, tool_name, request_id)
-            result, is_error = await _confirm_with_user(session, call_id, tool_name, tool_args, risk, request_id, mcp_urls, store)
+            result, is_error = await _confirm_with_user(
+                session, call_id, tool_name, tool_args, risk, request_id, mcp_urls, store, server)
             log.info("[%s] tool=%s confirmation resolved — is_error=%s", sid, tool_name, is_error)
         else:  # high
             log.info("[%s] tool=%s PAUSED — escalating to external approver", sid, tool_name)
-            result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls)
+            result, is_error = await _escalate(session, call_id, tool_name, tool_args, risk, store, mcp_urls, server)
             log.info("[%s] tool=%s escalation resolved — is_error=%s", sid, tool_name, is_error)
     except Exception as e:
         log.warning("[%s] tool=%s failed to execute - cleaning up", sid, tool_name, exc_info=True)
@@ -139,6 +157,7 @@ async def _confirm_with_user(
     request_id: str,
     mcp_urls: list[str] | None = None,
     store=None,
+    server: str = "",
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
@@ -180,7 +199,7 @@ async def _confirm_with_user(
 
     return await run_approved_call(
         tool_name, tool_args, outcome.get("args"), mcp_urls,
-        user_id=session.user_id, roles=session.roles, store=store, edited_by="User",
+        user_id=session.user_id, roles=session.roles, store=store, edited_by="User", server=server,
     )
 
 
@@ -207,8 +226,11 @@ async def run_approved_call(
     roles: list[str],
     store,
     edited_by: str,
+    server: str = "",
 ) -> tuple[str, bool]:
-    """Run a call a person has approved, for the requester (user_id, roles).
+    """Run a call a person has approved, for the requester (user_id, roles),
+    on the server it was approved for (`server`; "" = resolve it from the
+    session's servers, for a request recorded before servers were).
 
     Shared by the medium- and high-risk paths and by the restart path of
     POST /approvals/{id}/respond, so all of them re-check the same way (R6):
@@ -217,16 +239,21 @@ async def run_approved_call(
     """
     # After a restart the tool cache is empty: list the session's servers so
     # the re-check and the call can find the tool.
-    if mcp_client.get_tool_policy(tool_name) is None:
+    if not server:
+        try:
+            server = await mcp_client.tool_server(tool_name, mcp_urls)
+        except LookupError:
+            server = ""
+    elif mcp_client.declared_policy(server, tool_name) is None:
         await mcp_client.list_tools(mcp_urls)
-    if not await mcp_client.is_tool_allowed(tool_name, roles, store):
+    if not server or not await mcp_client.is_tool_allowed(server, tool_name, roles, store):
         log.warning("tool=%s user=%s DENIED after approval - no longer permitted", tool_name, user_id)
         return (f"Tool '{tool_name}' was approved, but the requester is no longer "
                 f"allowed to use it, so it did not run."), True
 
     args = edited_args if edited_args is not None else tool_args
     try:
-        result = await mcp_client.call_tool(tool_name, args, mcp_urls, user_id=user_id, roles=roles)
+        result = await mcp_client.call_tool(tool_name, args, mcp_urls, user_id=user_id, roles=roles, server=server)
     except Exception as e:
         e = root_cause(e)
         log.warning("tool=%s user=%s FAILED after approval: %r", tool_name, user_id, e)
@@ -245,6 +272,7 @@ async def _escalate(
     risk: str,
     store,
     mcp_urls: list[str] | None = None,
+    server: str = "",
 ) -> tuple[str,bool]:
     """
     High-risk: persist approval request, fire webhook, suspend until
@@ -253,7 +281,7 @@ async def _escalate(
     the result directly and relaunches the loop.
     """
     # mcp client should be handled better
-    policy = mcp_client.get_tool_policy(tool_name)
+    policy = mcp_client.declared_policy(server, tool_name)
     # TODO this has to be done via some service that maps the approval of each tool from identity provider
     if policy is None:
         log.warning("[%s] tool=%s escalation aborted - policy unknown (cache invalidated mid-turn?)",session.session_id,tool_name)
@@ -263,7 +291,7 @@ async def _escalate(
     # taken from the tool server, which could otherwise name a role its own
     # operator holds. With no approver configured nobody could ever decide,
     # so the call is denied instead of waiting forever (T6).
-    stored = await store.get_tool_role_policy(tool_name)
+    stored = await store.get_tool_role_policy(server, tool_name)
     approver_role = stored.approver_role if stored is not None else ""
     if not approver_role:
         log.warning("[%s] tool=%s DENIED - high risk but no approver_role in the policy store",
@@ -284,6 +312,9 @@ async def _escalate(
         tool_metadata=policy,
         user_id=session.user_id,
         roles=session.roles,
+        # How long it may wait is the administrator's choice per tool.
+        timeout_seconds=stored.approval_timeout,
+        tool_server=server,
     )
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
@@ -310,9 +341,10 @@ async def _escalate(
         approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
-    # Suspended until POST /approvals/{id}/respond resolves the future, or
-    # until the request expires: nobody deciding must not hold the session
-    # forever (T6).
+    # Suspended until POST /approvals/{id}/respond resolves the future, the
+    # requester withdraws it (POST /approvals/{id}/withdraw), or it expires:
+    # nobody deciding must not hold the session forever (T6). A tool whose
+    # policy says it never expires waits until one of the first two.
     future = session.approval_record.future
     timeout = None
     if approval.expires_at is not None:
@@ -346,6 +378,7 @@ async def _escalate(
     return await run_approved_call(
         tool_name, tool_args, outcome.get("patched_args"), mcp_urls,
         user_id=session.user_id, roles=session.roles, store=store, edited_by="Approver",
+        server=server,
     )
 
 
@@ -354,6 +387,14 @@ def expired_outcome() -> dict:
         "decision": "time_out",
         "decided_by": "system",
         "reason": "the approval request expired before an approver decided.",
+    }
+
+
+def withdrawn_outcome(requester: str) -> dict:
+    return {
+        "decision": "withdrawn",
+        "decided_by": requester,
+        "reason": "the requester withdrew the request before an approver decided.",
     }
 
 

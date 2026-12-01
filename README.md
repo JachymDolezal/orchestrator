@@ -139,12 +139,43 @@ Install in any frontend app:
 
 No auth required (npm install runs at build time, not in a browser session).
 
+### Tool policies (admin)
+```
+GET    /tools                                — every tool of the agents' servers: (tool, server), declared risk, policy
+GET    /tool-policies                        — every policy
+GET    /tool-policies/{tool}?server=<url>    — one tool's policy on one server
+PUT    /tool-policies/{tool}?server=<url>    — set it: allowed_roles, approver_role, risk, approval_timeout
+DELETE /tool-policies/{tool}?server=<url>    — remove it (the tool is closed again)
+```
+
+A tool is identified by its server and its name, and so is its policy: two servers offering a
+tool of the same name (two connectors, or two stages of one connector) each need their own
+policy, and neither inherits the other's. `server` is the URL exactly as `GET /tools` lists it.
+Policies saved before they were per server have `server: ""` and apply to nothing; `GET /tools`
+shows such a policy as `previous_policy` next to each tool of that name, so an admin can set it
+again where it belongs. A high-risk request records its tool's server and runs there when
+approved.
+
 ### Approvals (high-risk escalation)
 ```
 GET  /approvals/pending?role=<role>     — list pending approvals for a role
 GET  /approvals/{approval_id}           — get approval details
+GET  /approvals/{approval_id}/conversation — the chat behind the request (approver while pending, requester, admin)
 POST /approvals/{approval_id}/respond   — approve or reject (called by external system)
+POST /approvals/{approval_id}/withdraw  — the requester takes back their own pending request
 ```
+
+How long a request waits is set per tool in its policy (`PUT /tool-policies/{tool}?server=…`,
+`"approval_timeout"` in seconds: omitted or `null` = `APPROVAL_TIMEOUT_SECONDS`, `0` = it never
+expires). A request that never expires still ends when an approver decides or the requester
+withdraws it; a withdrawn call never runs and the agent is told so
+(`approval_request.resolved` with `decision: "withdrawn"`).
+
+An approver decides with context: `GET /approvals/{id}/conversation` returns the conversation
+as the requester saw it: their messages, the agent's answers, and each tool call with its arguments and
+result (results over 4000 characters are cut; no system prompt). A holder of the
+approver role may read it only while the request is pending; the requester and admins always
+may. Every read is logged (`audit.approval`, `conversation viewed by=`).
 
 `POST /approvals/{id}/respond` body:
 ```json
@@ -219,7 +250,7 @@ Supported policy fields:
 | `DATABASE_URL` | `""` | PostgreSQL URL; empty = in-memory store |
 | `WEBHOOK_URL` | `""` | POST target when a high-risk approval is created |
 | `WEBHOOK_SECRET` | `""` | HMAC-SHA256 signing key; empty = no signature header |
-| `APPROVAL_TIMEOUT_SECONDS` | `3600` | Auto-reject approvals after this many seconds; `0` = no timeout |
+| `APPROVAL_TIMEOUT_SECONDS` | `3600` | Default for tools whose policy sets no `approval_timeout`: auto-reject approvals after this many seconds; `0` = no timeout |
 | `CORS_ORIGINS` | `["*"]` | List of allowed CORS origins |
 | `HOST_URL` | `0.0.0.0` | Bind address |
 | `PORT` | `8000` | Listen port |

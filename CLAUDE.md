@@ -284,7 +284,7 @@ Parse `data` as JSON. Handle each event type:
 | `tool_call.started` | `call_id, tool, args` | Show an inline "using tool…" indicator |
 | `tool_call.result` | `call_id, tool, result` | Hide the indicator |
 | `approval_request.created` | `request_id, tool, args, call_id, risk, approver_role` | Push an approval card into the message list; disable input |
-| `approval_request.resolved` | `request_id, decision, decided_by` | Update the card to show the decision |
+| `approval_request.resolved` | `request_id, decision, decided_by` | Update the card to show the decision (`approved`, `rejected`, `time_out` or `withdrawn`) |
 | `plan.created` | `plan_id, goal, steps: [{id, description}]` | Show a plan tracker with all steps |
 | `plan.step.started` | `plan_id, step_id, description` | Highlight the current step |
 | `plan.step.completed` | `plan_id, step_id` | Mark step as done |
@@ -764,7 +764,15 @@ token from scripts/CI). See [Authentication](#authentication-keycloak-authorizat
 |--------|------|-------------|
 | GET | `/approvals/pending?role=manager` | List pending approvals for a role |
 | GET | `/approvals/{approval_id}` | Get approval details |
+| GET | `/approvals/{approval_id}/conversation` | The chat behind the request: user and agent messages, and tool calls with their arguments and results (no system prompt). The approver may read it while the request is pending; the requester and admins always may |
 | POST | `/approvals/{approval_id}/respond` | Resolve; body `{"approved": bool, "decided_by": "name"}` |
+| POST | `/approvals/{approval_id}/withdraw` | The requester takes back their own pending request (no body); the tool does not run |
+
+A high-risk request expires after the tool policy's `approval_timeout` (seconds, set by an
+admin; `0` = never). Give the user a way to withdraw a request they no longer need: the
+UI package's `useOrchestratorChat` returns `withdraw(requestId)`, and `ApprovalCard` shows a
+Withdraw button for a waiting request when you pass `onWithdraw`. The approver sees the
+conversation that led to the request, and the card tells the requester so.
 
 ---
 
