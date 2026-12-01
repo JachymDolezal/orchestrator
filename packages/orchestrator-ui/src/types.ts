@@ -14,8 +14,12 @@ export type ApprovalMessage = {
   args: Record<string, unknown>
   risk: string
   approver_role: string
-  state: 'pending' | 'approved' | 'rejected' | 'waiting_external'
+  /** pending = waits for this user (medium risk); waiting_external = waits for
+   * the approver group (high risk), which its requester may withdraw. */
+  state: 'pending' | 'approved' | 'rejected' | 'waiting_external' | 'withdrawn' | 'expired'
   decided_by?: string
+  /** When a high-risk request stops waiting; null = it never expires. */
+  expires_at?: string | null
 }
 
 export type ToolCallMessage = {
@@ -53,6 +57,8 @@ export interface OrchestratorChatReturn {
   send: (text: string) => Promise<void>
   /** Resolve a medium-risk approval card. */
   confirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => Promise<void>
+  /** Take back your own high-risk request while it waits for an approver; the tool does not run. */
+  withdraw: (requestId: string) => Promise<void>
   /** Abort the current stream and send a cancel request to the orchestrator. */
   cancel: () => Promise<void>
   /** Hard-reset: abort stream, clear items, discard session. */
@@ -99,7 +105,7 @@ export type TextDeltaPayload       = { text: string }
 export type ToolCallStartedPayload = { call_id: string; tool: string; args: Record<string, unknown> }
 export type ToolCallResultPayload  = { call_id: string; tool: string; result: unknown }
 export type ApprovalCreatedPayload = { request_id: string; tool: string; args: Record<string, unknown>; risk: string; approver_role: string; call_id: string }
-export type ApprovalResolvedPayload = { request_id: string; decision: 'approved' | 'rejected' | 'time_out'; decided_by: string }
+export type ApprovalResolvedPayload = { request_id: string; decision: 'approved' | 'rejected' | 'time_out' | 'withdrawn'; decided_by: string }
 export type SessionCompletedPayload = { message: string }
 export type SessionIterationLimitPayload = { message: string }
 export type ErrorPayload           = { message: string }

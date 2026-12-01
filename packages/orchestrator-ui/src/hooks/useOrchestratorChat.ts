@@ -31,43 +31,6 @@ export function useOrchestratorChat({
 
   const h = () => ({ Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' })
 
-  // ── Load session history ──────────────────────────────────────────────────────
-
-  const loadSession = useCallback(async (sid: string) => {
-    abortRef.current?.abort()
-    abortRef.current = null
-    lastEventIdRef.current = ''
-    setBusy(false)
-    setIterationLimitReached(false)
-    setItems([])
-    try { sessionStorage.setItem(storageKey, sid) } catch { /* SSR */ }
-    setSessionId(sid)
-    setIsLoadingHistory(true)
-    try {
-      const resp = await fetch(`${orchestratorUrl}/sessions/${sid}`, { headers: h() })
-      if (!resp.ok) {
-        // Session no longer exists — clear storage so next send creates a fresh one
-        try { sessionStorage.removeItem(storageKey) } catch { /* SSR */ }
-        setSessionId(null)
-        return
-      }
-      const data = await resp.json() as { messages: Array<{ role: string; content: string | null }> }
-      const loaded: TextMessage[] = (data.messages ?? [])
-        .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
-        .map(m => ({ kind: 'text', role: m.role as 'user' | 'assistant', content: m.content! }))
-      setItems(loaded)
-    } finally {
-      setIsLoadingHistory(false)
-    }
-  }, [orchestratorUrl, apiKey, storageKey])
-
-  // Auto-load history for the session that was persisted across page navigations.
-  useEffect(() => {
-    if (historyLoadedRef.current || !sessionId) return
-    historyLoadedRef.current = true
-    loadSession(sessionId)
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
   // ── Session ──────────────────────────────────────────────────────────────────
 
   const ensureSession = useCallback(async (): Promise<string> => {
@@ -157,7 +120,7 @@ export function useOrchestratorChat({
                 break
 
               case 'approval_request.created':
-                setItems(prev => [...prev, {
+                setItems(prev => prev.some(i => i.kind === 'approval' && i.request_id === data.request_id) ? prev : [...prev, {
                   kind: 'approval',
                   request_id: data.request_id as string,
                   tool: data.tool as string,
@@ -171,7 +134,7 @@ export function useOrchestratorChat({
               case 'approval_request.resolved':
                 setItems(prev => prev.map(item =>
                   item.kind === 'approval' && item.request_id === data.request_id
-                    ? { ...item, state: data.decision === 'approved' ? 'approved' : 'rejected', decided_by: data.decided_by as string }
+                    ? { ...item, state: resolvedState(data.decision as string), decided_by: data.decided_by as string }
                     : item
                 ))
                 break
@@ -214,6 +177,92 @@ export function useOrchestratorChat({
       try { await reader.cancel() } catch { /* already closed or aborted */ }
     }
   }, [orchestratorUrl, apiKey])
+
+  // Open the SSE stream unless one is already open: after a decision sent
+  // while no stream was listening, or for a reloaded session that waits on
+  // one. Last-Event-ID replays only what was missed.
+  const openStream = useCallback((sid: string) => {
+    if (abortRef.current) return
+    const abortCtrl = new AbortController()
+    abortRef.current = abortCtrl
+    setBusy(true)
+    runSSEStream(sid, abortCtrl.signal, lastEventIdRef.current || undefined)
+      .catch(err => {
+        if ((err as Error)?.name !== 'AbortError') {
+          setItems(prev => [...prev, {
+            kind: 'text',
+            role: 'assistant',
+            content: `Error: ${(err as Error).message}`,
+            streaming: false,
+          }])
+        }
+      })
+      .finally(() => {
+        if (abortRef.current === abortCtrl) {
+          setBusy(false)
+          abortRef.current = null
+        }
+      })
+  }, [runSSEStream])
+
+  // ── Load session history ──────────────────────────────────────────────────────
+
+  const loadSession = useCallback(async (sid: string) => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    lastEventIdRef.current = ''
+    setBusy(false)
+    setIterationLimitReached(false)
+    setItems([])
+    try { sessionStorage.setItem(storageKey, sid) } catch { /* SSR */ }
+    setSessionId(sid)
+    setIsLoadingHistory(true)
+    try {
+      const resp = await fetch(`${orchestratorUrl}/sessions/${sid}`, { headers: h() })
+      if (!resp.ok) {
+        // Session no longer exists — clear storage so next send creates a fresh one
+        try { sessionStorage.removeItem(storageKey) } catch { /* SSR */ }
+        setSessionId(null)
+        return
+      }
+      const data = await resp.json() as {
+        messages: Array<{ role: string; content: string | null }>
+        pending_approval?: {
+          request_id: string; tool: string; args: Record<string, unknown>; risk: string
+          approver_role: string; expires_at?: string | null
+        } | null
+      }
+      const loaded: ChatItem[] = (data.messages ?? [])
+        .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content)
+        .map(m => ({ kind: 'text', role: m.role as 'user' | 'assistant', content: m.content! }))
+      // A call still waiting for a decision: show its card again, and listen
+      // for the decision, which may come long after the page was opened.
+      const pending = data.pending_approval
+      if (pending) {
+        loaded.push({
+          kind: 'approval',
+          request_id: pending.request_id,
+          tool: pending.tool,
+          args: pending.args ?? {},
+          risk: pending.risk,
+          approver_role: pending.approver_role ?? '',
+          state: pending.risk === 'high' ? 'waiting_external' : 'pending',
+          expires_at: pending.expires_at ?? null,
+        })
+      }
+      setItems(loaded)
+      if (pending) openStream(sid)
+    } finally {
+      setIsLoadingHistory(false)
+    }
+  }, [orchestratorUrl, apiKey, storageKey, openStream])
+
+  // Auto-load history for the session that was persisted across page navigations.
+  useEffect(() => {
+    if (historyLoadedRef.current || !sessionId) return
+    historyLoadedRef.current = true
+    loadSession(sessionId)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Actions ──────────────────────────────────────────────────────────────────
 
@@ -286,28 +335,32 @@ export function useOrchestratorChat({
     }
 
     // Reconnect SSE if the stream closed while we were waiting for the confirm POST.
-    // Send Last-Event-ID so the server replays only events missed during the disconnect.
-    if (!abortRef.current) {
-      const abortCtrl = new AbortController()
-      abortRef.current = abortCtrl
-      setBusy(true)
-      runSSEStream(sessionId, abortCtrl.signal, lastEventIdRef.current || undefined)
-        .catch(err => {
-          if ((err as Error)?.name !== 'AbortError') {
-            setItems(prev => [...prev, {
-              kind: 'text',
-              role: 'assistant',
-              content: `Error: ${(err as Error).message}`,
-              streaming: false,
-            }])
-          }
-        })
-        .finally(() => {
-          setBusy(false)
-          abortRef.current = null
-        })
+    openStream(sessionId)
+  }, [sessionId, orchestratorUrl, apiKey, openStream])
+
+  const withdraw = useCallback(async (requestId: string) => {
+    if (!sessionId) return
+    const resp = await fetch(`${orchestratorUrl}/approvals/${requestId}/withdraw`, {
+      method: 'POST',
+      headers: h(),
+    })
+    if (!resp.ok) {
+      // Most often a decision got there first; its event updates the card.
+      const body = await resp.json().catch(() => null)
+      setItems(prev => [...prev, {
+        kind: 'text',
+        role: 'assistant',
+        content: `Could not withdraw the request (${resp.status}): ${(body as { detail?: string } | null)?.detail ?? 'unknown error'}`,
+        streaming: false,
+      }])
+      return
     }
-  }, [sessionId, orchestratorUrl, apiKey, runSSEStream])
+    setItems(prev => prev.map(item =>
+      item.kind === 'approval' && item.request_id === requestId ? { ...item, state: 'withdrawn' } : item
+    ))
+    // The agent goes on and answers; listen if nothing is listening yet.
+    openStream(sessionId)
+  }, [sessionId, orchestratorUrl, apiKey, openStream])
 
   const cancel = useCallback(async () => {
     if (!sessionId || !busy) return
@@ -391,5 +444,14 @@ export function useOrchestratorChat({
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream])
 
-  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, cancel, clear, summarize, loadSession }
+  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession }
+}
+
+function resolvedState(decision: string): ApprovalMessage['state'] {
+  switch (decision) {
+    case 'approved': return 'approved'
+    case 'withdrawn': return 'withdrawn'
+    case 'time_out': return 'expired'
+    default: return 'rejected'
+  }
 }

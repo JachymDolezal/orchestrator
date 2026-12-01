@@ -13,8 +13,12 @@ type ApprovalMessage = {
     args: Record<string, unknown>;
     risk: string;
     approver_role: string;
-    state: 'pending' | 'approved' | 'rejected' | 'waiting_external';
+    /** pending = waits for this user (medium risk); waiting_external = waits for
+     * the approver group (high risk), which its requester may withdraw. */
+    state: 'pending' | 'approved' | 'rejected' | 'waiting_external' | 'withdrawn' | 'expired';
     decided_by?: string;
+    /** When a high-risk request stops waiting; null = it never expires. */
+    expires_at?: string | null;
 };
 type ToolCallMessage = {
     kind: 'tool_call';
@@ -38,14 +42,16 @@ interface OrchestratorChatReturn {
     items: ChatItem[];
     /** True while the SSE stream is open and the agent is processing. */
     busy: boolean;
-    /** True after a `session.context_limit` event — the session cannot accept new messages. */
-    contextLimitReached: boolean;
+    /** True after a `session.iteration_limit` event — the session cannot accept new messages. */
+    iterationLimitReached: boolean;
     /** Active session ID, or null if no session has been created yet. */
     sessionId: string | null;
     /** Send a user message and open an SSE stream for the response. */
     send: (text: string) => Promise<void>;
     /** Resolve a medium-risk approval card. */
     confirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => Promise<void>;
+    /** Take back your own high-risk request while it waits for an approver; the tool does not run. */
+    withdraw: (requestId: string) => Promise<void>;
     /** Abort the current stream and send a cancel request to the orchestrator. */
     cancel: () => Promise<void>;
     /** Hard-reset: abort stream, clear items, discard session. */
@@ -103,13 +109,13 @@ type ApprovalCreatedPayload = {
 };
 type ApprovalResolvedPayload = {
     request_id: string;
-    decision: 'approved' | 'rejected';
+    decision: 'approved' | 'rejected' | 'time_out' | 'withdrawn';
     decided_by: string;
 };
 type SessionCompletedPayload = {
     message: string;
 };
-type SessionContextLimitPayload = {
+type SessionIterationLimitPayload = {
     message: string;
 };
 type ErrorPayload = {
@@ -123,6 +129,8 @@ declare function useOrchestratorSessions({ orchestratorUrl, apiKey, }: UseOrches
 interface ApprovalCardProps {
     item: ApprovalMessage;
     onConfirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => void;
+    /** Pass the hook's `withdraw` to show a Withdraw button on a request waiting for its approver. */
+    onWithdraw?: (requestId: string) => void;
     /** Override display labels for specific tool names, e.g. `{ update_employee: 'Update employee' }`. */
     toolLabels?: Record<string, string>;
     /** Override display labels for specific argument keys, e.g. `{ monthly_rate: 'Monthly rate' }`. */
@@ -130,7 +138,7 @@ interface ApprovalCardProps {
     /** Custom value formatter. Return a string for the given key/value pair. */
     formatValue?: (key: string, value: unknown) => string;
 }
-declare function ApprovalCard({ item, onConfirm, toolLabels, fieldLabels, formatValue }: ApprovalCardProps): React.JSX.Element;
+declare function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, formatValue }: ApprovalCardProps): React.JSX.Element;
 
 interface ToolCallBadgeProps {
     item: ToolCallMessage;
@@ -155,4 +163,4 @@ declare function MarkdownMessage({ content, onNavigate }: MarkdownMessageProps):
  */
 declare function normalizeInternalPath(rawHref: string): string;
 
-export { ApprovalCard, type ApprovalCardProps, type ApprovalCreatedPayload, type ApprovalMessage, type ApprovalResolvedPayload, type ChatItem, type ErrorPayload, MarkdownMessage, type MarkdownMessageProps, type OrchestratorChatOptions, type OrchestratorChatReturn, type OrchestratorSessionSummary, type SessionCompletedPayload, type SessionContextLimitPayload, type TextDeltaPayload, type TextMessage, ToolCallBadge, type ToolCallBadgeProps, type ToolCallMessage, type ToolCallResultPayload, type ToolCallStartedPayload, type UseOrchestratorSessionsOptions, type UseOrchestratorSessionsReturn, normalizeInternalPath, renderMarkdown, useOrchestratorChat, useOrchestratorSessions };
+export { ApprovalCard, type ApprovalCardProps, type ApprovalCreatedPayload, type ApprovalMessage, type ApprovalResolvedPayload, type ChatItem, type ErrorPayload, MarkdownMessage, type MarkdownMessageProps, type OrchestratorChatOptions, type OrchestratorChatReturn, type OrchestratorSessionSummary, type SessionCompletedPayload, type SessionIterationLimitPayload, type TextDeltaPayload, type TextMessage, ToolCallBadge, type ToolCallBadgeProps, type ToolCallMessage, type ToolCallResultPayload, type ToolCallStartedPayload, type UseOrchestratorSessionsOptions, type UseOrchestratorSessionsReturn, normalizeInternalPath, renderMarkdown, useOrchestratorChat, useOrchestratorSessions };

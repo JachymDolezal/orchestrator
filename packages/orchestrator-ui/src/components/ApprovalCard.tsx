@@ -4,6 +4,8 @@ import type { ApprovalMessage } from '../types'
 export interface ApprovalCardProps {
   item: ApprovalMessage
   onConfirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => void
+  /** Pass the hook's `withdraw` to show a Withdraw button on a request waiting for its approver. */
+  onWithdraw?: (requestId: string) => void
   /** Override display labels for specific tool names, e.g. `{ update_employee: 'Update employee' }`. */
   toolLabels?: Record<string, string>
   /** Override display labels for specific argument keys, e.g. `{ monthly_rate: 'Monthly rate' }`. */
@@ -23,7 +25,7 @@ function resolveFieldValue(key: string, val: unknown, formatValue?: (k: string, 
   return String(val)
 }
 
-export function ApprovalCard({ item, onConfirm, toolLabels, fieldLabels, formatValue }: ApprovalCardProps) {
+export function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, formatValue }: ApprovalCardProps) {
   const [editMode, setEditMode] = useState(false)
   const [editedArgs, setEditedArgs] = useState<Record<string, string>>({})
 
@@ -130,12 +132,34 @@ export function ApprovalCard({ item, onConfirm, toolLabels, fieldLabels, formatV
         </div>
       )}
       {item.state === 'waiting_external' && (
-        <div style={{ color: 'var(--text-muted, #888)', fontSize: 12 }}>
-          Waiting for {item.approver_role || 'external'} approval…
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span style={{ color: 'var(--text-muted, #888)', fontSize: 12 }}>
+            Waiting for {item.approver_role || 'external'} approval…
+            {item.expires_at ? ` Expires ${formatWhen(item.expires_at)}.` : ''}
+            {' '}The approver will see this conversation.
+          </span>
+          {onWithdraw && (
+            <Btn color="#888" onClick={() => onWithdraw(item.request_id)}>Withdraw</Btn>
+          )}
+        </div>
+      )}
+      {item.state === 'withdrawn' && (
+        <div style={{ color: 'var(--text-muted, #888)', fontWeight: 600, fontSize: 12 }}>
+          Withdrawn — the action did not run
+        </div>
+      )}
+      {item.state === 'expired' && (
+        <div style={{ color: 'var(--text-muted, #888)', fontWeight: 600, fontSize: 12 }}>
+          Expired before anyone decided — the action did not run
         </div>
       )}
     </div>
   )
+}
+
+function formatWhen(iso: string): string {
+  const d = new Date(iso)
+  return isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 function Btn({ color, onClick, children }: { color: string; onClick: () => void; children: React.ReactNode }) {

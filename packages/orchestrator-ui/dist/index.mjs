@@ -16,47 +16,12 @@ function useOrchestratorChat({
   });
   const [items, setItems] = useState([]);
   const [busy, setBusy] = useState(false);
-  const [contextLimitReached, setContextLimitReached] = useState(false);
+  const [iterationLimitReached, setIterationLimitReached] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const abortRef = useRef(null);
   const lastEventIdRef = useRef("");
   const historyLoadedRef = useRef(false);
   const h = () => ({ Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" });
-  const loadSession = useCallback(async (sid) => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    lastEventIdRef.current = "";
-    setBusy(false);
-    setContextLimitReached(false);
-    setItems([]);
-    try {
-      sessionStorage.setItem(storageKey, sid);
-    } catch {
-    }
-    setSessionId(sid);
-    setIsLoadingHistory(true);
-    try {
-      const resp = await fetch(`${orchestratorUrl}/sessions/${sid}`, { headers: h() });
-      if (!resp.ok) {
-        try {
-          sessionStorage.removeItem(storageKey);
-        } catch {
-        }
-        setSessionId(null);
-        return;
-      }
-      const data = await resp.json();
-      const loaded = (data.messages ?? []).filter((m) => (m.role === "user" || m.role === "assistant") && m.content).map((m) => ({ kind: "text", role: m.role, content: m.content }));
-      setItems(loaded);
-    } finally {
-      setIsLoadingHistory(false);
-    }
-  }, [orchestratorUrl, apiKey, storageKey]);
-  useEffect(() => {
-    if (historyLoadedRef.current || !sessionId) return;
-    historyLoadedRef.current = true;
-    loadSession(sessionId);
-  }, []);
   const ensureSession = useCallback(async () => {
     if (sessionId) return sessionId;
     const body = {};
@@ -136,7 +101,7 @@ function useOrchestratorChat({
                 ));
                 break;
               case "approval_request.created":
-                setItems((prev) => [...prev, {
+                setItems((prev) => prev.some((i) => i.kind === "approval" && i.request_id === data.request_id) ? prev : [...prev, {
                   kind: "approval",
                   request_id: data.request_id,
                   tool: data.tool,
@@ -148,11 +113,11 @@ function useOrchestratorChat({
                 break;
               case "approval_request.resolved":
                 setItems((prev) => prev.map(
-                  (item) => item.kind === "approval" && item.request_id === data.request_id ? { ...item, state: data.decision === "approved" ? "approved" : "rejected", decided_by: data.decided_by } : item
+                  (item) => item.kind === "approval" && item.request_id === data.request_id ? { ...item, state: resolvedState(data.decision), decided_by: data.decided_by } : item
                 ));
                 break;
-              case "session.context_limit":
-                setContextLimitReached(true);
+              case "session.iteration_limit":
+                setIterationLimitReached(true);
                 break;
               case "session.completed":
               case "session.cancelled":
@@ -181,6 +146,76 @@ function useOrchestratorChat({
       }
     }
   }, [orchestratorUrl, apiKey]);
+  const openStream = useCallback((sid) => {
+    if (abortRef.current) return;
+    const abortCtrl = new AbortController();
+    abortRef.current = abortCtrl;
+    setBusy(true);
+    runSSEStream(sid, abortCtrl.signal, lastEventIdRef.current || void 0).catch((err) => {
+      if (err?.name !== "AbortError") {
+        setItems((prev) => [...prev, {
+          kind: "text",
+          role: "assistant",
+          content: `Error: ${err.message}`,
+          streaming: false
+        }]);
+      }
+    }).finally(() => {
+      if (abortRef.current === abortCtrl) {
+        setBusy(false);
+        abortRef.current = null;
+      }
+    });
+  }, [runSSEStream]);
+  const loadSession = useCallback(async (sid) => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    lastEventIdRef.current = "";
+    setBusy(false);
+    setIterationLimitReached(false);
+    setItems([]);
+    try {
+      sessionStorage.setItem(storageKey, sid);
+    } catch {
+    }
+    setSessionId(sid);
+    setIsLoadingHistory(true);
+    try {
+      const resp = await fetch(`${orchestratorUrl}/sessions/${sid}`, { headers: h() });
+      if (!resp.ok) {
+        try {
+          sessionStorage.removeItem(storageKey);
+        } catch {
+        }
+        setSessionId(null);
+        return;
+      }
+      const data = await resp.json();
+      const loaded = (data.messages ?? []).filter((m) => (m.role === "user" || m.role === "assistant") && m.content).map((m) => ({ kind: "text", role: m.role, content: m.content }));
+      const pending = data.pending_approval;
+      if (pending) {
+        loaded.push({
+          kind: "approval",
+          request_id: pending.request_id,
+          tool: pending.tool,
+          args: pending.args ?? {},
+          risk: pending.risk,
+          approver_role: pending.approver_role ?? "",
+          state: pending.risk === "high" ? "waiting_external" : "pending",
+          expires_at: pending.expires_at ?? null
+        });
+      }
+      setItems(loaded);
+      if (pending) openStream(sid);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, [orchestratorUrl, apiKey, storageKey, openStream]);
+  useEffect(() => {
+    if (historyLoadedRef.current || !sessionId) return;
+    historyLoadedRef.current = true;
+    loadSession(sessionId);
+  }, []);
   const send = useCallback(async (text) => {
     if (!text.trim() || busy) return;
     setItems((prev) => [...prev, { kind: "text", role: "user", content: text }]);
@@ -233,25 +268,29 @@ function useOrchestratorChat({
       }]);
       return;
     }
-    if (!abortRef.current) {
-      const abortCtrl = new AbortController();
-      abortRef.current = abortCtrl;
-      setBusy(true);
-      runSSEStream(sessionId, abortCtrl.signal, lastEventIdRef.current || void 0).catch((err) => {
-        if (err?.name !== "AbortError") {
-          setItems((prev) => [...prev, {
-            kind: "text",
-            role: "assistant",
-            content: `Error: ${err.message}`,
-            streaming: false
-          }]);
-        }
-      }).finally(() => {
-        setBusy(false);
-        abortRef.current = null;
-      });
+    openStream(sessionId);
+  }, [sessionId, orchestratorUrl, apiKey, openStream]);
+  const withdraw = useCallback(async (requestId) => {
+    if (!sessionId) return;
+    const resp = await fetch(`${orchestratorUrl}/approvals/${requestId}/withdraw`, {
+      method: "POST",
+      headers: h()
+    });
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => null);
+      setItems((prev) => [...prev, {
+        kind: "text",
+        role: "assistant",
+        content: `Could not withdraw the request (${resp.status}): ${body?.detail ?? "unknown error"}`,
+        streaming: false
+      }]);
+      return;
     }
-  }, [sessionId, orchestratorUrl, apiKey, runSSEStream]);
+    setItems((prev) => prev.map(
+      (item) => item.kind === "approval" && item.request_id === requestId ? { ...item, state: "withdrawn" } : item
+    ));
+    openStream(sessionId);
+  }, [sessionId, orchestratorUrl, apiKey, openStream]);
   const cancel = useCallback(async () => {
     if (!sessionId || !busy) return;
     abortRef.current?.abort();
@@ -271,7 +310,7 @@ function useOrchestratorChat({
     setSessionId(null);
     setItems([]);
     setBusy(false);
-    setContextLimitReached(false);
+    setIterationLimitReached(false);
   }, [storageKey]);
   const summarize = useCallback(async () => {
     const parts = [];
@@ -282,7 +321,7 @@ function useOrchestratorChat({
     }
     let history = parts.join("\n\n");
     if (history.length > 5e3) history = "[Earlier messages omitted]\n\n" + history.slice(-5e3);
-    const ctxMsg = `You are resuming a conversation that hit its context limit. Below is the conversation history from the previous session:
+    const ctxMsg = `You are resuming a conversation that hit its iteration limit. Below is the conversation history from the previous session:
 
 ${history}
 
@@ -294,7 +333,7 @@ Briefly acknowledge that you have this context and are ready to continue.`;
       sessionStorage.removeItem(storageKey);
     } catch {
     }
-    setContextLimitReached(false);
+    setIterationLimitReached(false);
     setItems([]);
     setBusy(true);
     const abortCtrl = new AbortController();
@@ -335,7 +374,19 @@ Briefly acknowledge that you have this context and are ready to continue.`;
       abortRef.current = null;
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream]);
-  return { items, busy, contextLimitReached, isLoadingHistory, sessionId, send, confirm, cancel, clear, summarize, loadSession };
+  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession };
+}
+function resolvedState(decision) {
+  switch (decision) {
+    case "approved":
+      return "approved";
+    case "withdrawn":
+      return "withdrawn";
+    case "time_out":
+      return "expired";
+    default:
+      return "rejected";
+  }
 }
 
 // src/hooks/useOrchestratorSessions.ts
@@ -378,7 +429,7 @@ function resolveFieldValue(key, val, formatValue) {
   if (typeof val === "boolean") return val ? "Yes" : "No";
   return String(val);
 }
-function ApprovalCard({ item, onConfirm, toolLabels, fieldLabels, formatValue }) {
+function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, formatValue }) {
   const [editMode, setEditMode] = useState3(false);
   const [editedArgs, setEditedArgs] = useState3({});
   const isHigh = item.risk === "high";
@@ -461,12 +512,24 @@ function ApprovalCard({ item, onConfirm, toolLabels, fieldLabels, formatValue })
       "\u2717 Rejected",
       item.decided_by ? ` by ${item.decided_by}` : ""
     ] }),
-    item.state === "waiting_external" && /* @__PURE__ */ jsxs("div", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
-      "Waiting for ",
-      item.approver_role || "external",
-      " approval\u2026"
-    ] })
+    item.state === "waiting_external" && /* @__PURE__ */ jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsxs("span", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
+        "Waiting for ",
+        item.approver_role || "external",
+        " approval\u2026",
+        item.expires_at ? ` Expires ${formatWhen(item.expires_at)}.` : "",
+        " ",
+        "The approver will see this conversation."
+      ] }),
+      onWithdraw && /* @__PURE__ */ jsx(Btn, { color: "#888", onClick: () => onWithdraw(item.request_id), children: "Withdraw" })
+    ] }),
+    item.state === "withdrawn" && /* @__PURE__ */ jsx("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Withdrawn \u2014 the action did not run" }),
+    item.state === "expired" && /* @__PURE__ */ jsx("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Expired before anyone decided \u2014 the action did not run" })
   ] });
+}
+function formatWhen(iso) {
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? iso : d.toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" });
 }
 function Btn({ color, onClick, children }) {
   return /* @__PURE__ */ jsx(
