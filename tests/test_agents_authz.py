@@ -4,8 +4,8 @@ Spec under test:
   - every /agents route requires a valid token → 401 otherwise
   - unauthenticated callers get 401 for any agent id, existing or not (no ID enumeration)
   - any authenticated user may read agents (list / get)
-  - admins and agent-authors may create / update agents; only admins may delete them or
-    reload the tool cache → 403 otherwise, and a rejected call has no side effect
+  - admins and agent-authors may create / update agents and reload the tool cache;
+    only admins may delete agents → 403 otherwise, and a rejected call has no side effect
   - the system prompt is shown only to admins and agent-authors
 
 Uses the real `require_auth`; only token verification and role lookup are faked.
@@ -240,11 +240,16 @@ def test_agent_author_can_create_and_update_agents(client, agent, store):
     assert store.agents[agent.id].system_prompt == "new"
 
 
-def test_agent_author_cannot_delete_agents_or_reload_tools(client, agent, store, reload_calls):
+def test_agent_author_cannot_delete_agents(client, agent, store):
     assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 403
-    assert client.post("/agents/tools/reload", json={}, headers=AUTHOR).status_code == 403
     assert agent.id in store.agents
-    assert reload_calls == []
+
+
+def test_agent_author_can_reload_tools(client, reload_calls):
+    """Reloading only drops cached tool lists; it grants nothing."""
+    resp = client.post("/agents/tools/reload", json={"mcp_urls": ["http://tools"]}, headers=AUTHOR)
+    assert resp.status_code == 200
+    assert reload_calls == [["http://tools"]]
 
 
 # ── system prompt visibility ─────────────────────────────────────────────────

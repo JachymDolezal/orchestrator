@@ -108,8 +108,9 @@ async def delete_agent(auth=Depends(require_auth), agent: AgentRecord = Depends(
 
 @router.post("/tools/reload")
 async def reload_tools(body: ReloadRequest = ReloadRequest(), auth=Depends(require_auth)):
-    if not is_admin(auth):
-        raise HTTPException(status_code=403, detail="Only admin endpoint")
+    # Open to agent authors: it only drops cached tool lists, so a server's
+    # changed tools are listed again. It grants nothing; policies still decide.
+    _require_author(auth)
 
     mcp_client.invalidate_cache(body.mcp_urls or None)
     return {"status": "cache invalidated", "mcp_urls": body.mcp_urls or "all"}
