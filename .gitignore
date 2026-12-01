@@ -8,3 +8,4 @@ hrmodule
 test-frontend/node_modules/*
 test-frontend/dist/*
 .env.testfrontend
+node_modules/
