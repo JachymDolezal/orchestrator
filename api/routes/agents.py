@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_agent, get_store, require_auth, is_admin
-from core.auth.roles import can_author_agents
+from core.auth.roles import can_author_agents, can_set_connectors
 from core.mcp.client import mcp_client
 from models.agents import AgentRecord
 
@@ -17,6 +17,17 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 def _require_author(auth: AuthContext) -> None:
     if not can_author_agents(auth.roles):
         raise HTTPException(status_code=403, detail="Admin or agent-author role required.")
+
+
+def _require_connector_admin(auth: AuthContext) -> None:
+    """An agent's MCP servers decide which tools, and so which data and
+    actions, it can reach. Agent authors write agents but never pick their
+    servers; that is for admins and the connector-admin role."""
+    if not can_set_connectors(auth.roles):
+        raise HTTPException(
+            status_code=403,
+            detail="Only an admin or the connector-admin role may set an agent's MCP servers.",
+        )
 
 
 class AgentRequest(BaseModel):
@@ -62,6 +73,8 @@ def _agent_response(agent: AgentRecord, auth: AuthContext) -> dict:
 @router.post("", status_code=201)
 async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depends(require_auth)):
     _require_author(auth)
+    if body.mcp_servers:
+        _require_connector_admin(auth)
 
     agent = await store.create_agent(
         name=body.name,
@@ -89,11 +102,18 @@ async def get_agent_route(auth=Depends(require_auth), agent: AgentRecord = Depen
 
 @router.put("/{agent_id}")
 async def update_agent(body: AgentUpdateRequest, auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
-    _require_author(auth)
-
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    # The servers and the rest are separate rights: connector-admin may change
+    # only the servers, an agent author everything but the servers.
+    if "mcp_servers" in updates:
+        _require_connector_admin(auth)
+    if set(updates) - {"mcp_servers"} or not updates:
+        _require_author(auth)
+
     updated = await store.update_agent(agent.id, **updates)
     audit.info("agent updated id=%s by=%s fields=%s", agent.id, auth.user_id, sorted(updates))
+    if "mcp_servers" in updates:
+        audit.info("agent servers set id=%s by=%s mcp_servers=%s", agent.id, auth.user_id, updated.mcp_servers)
     return _agent_response(updated, auth)
 
 

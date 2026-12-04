@@ -36,7 +36,10 @@ class Settings(BaseSettings):
     #   {"coding-agent": {"sha256": "<hex sha256 of the token>", "roles": ["admin"]}}
     # A matching bearer authenticates as user_id "service:<name>" with these roles.
     SERVICE_TOKENS: dict[str, ServiceToken] = {}
-    MCP_IDENTITY_SECRET: str = ""
+    # EC P-256 private key (PEM) the identity sent to MCP servers is signed
+    # with (ES256). Tool servers verify with the public key from
+    # GET /identity/jwks.json and never hold this one.
+    MCP_IDENTITY_PRIVATE_KEY: str = ""
     MCP_IDENTITY_TTL_SECONDS: int = 60
     HOST_URL: str = "0.0.0.0"
     PORT: int = 8000

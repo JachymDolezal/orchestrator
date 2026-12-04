@@ -33,8 +33,8 @@ IDENTITY_HEADER = "x-orchestrator-identity"
 
 
 class ToolServer:
-    def __init__(self, identity_secret: str):
-        self.secret = identity_secret
+    def __init__(self, identity_public_key):
+        self.public_key = identity_public_key
         self.calls: list[dict] = []          # every call that reached a tool
         self.records = {
             "alice-rec": {"owner": "alice", "text": "Alice's record."},
@@ -50,14 +50,15 @@ class ToolServer:
     # ── identity (what every integrator's server must do) ──────────────────
 
     def identity(self, ctx: Context) -> tuple[str, list[str], str]:
-        """(user, roles, error). The user comes only from the signed header."""
+        """(user, roles, error). The user comes only from the signed header:
+        ES256 with the orchestrator's public key, for this server (aud)."""
         req = ctx.request_context.request
         token = req.headers.get(IDENTITY_HEADER) if req is not None else None
         if not token:
             return "", [], "missing identity"
         try:
-            claims = jwt.decode(token, self.secret, algorithms=["HS256", "ES256"],
-                                options={"verify_aud": False})
+            claims = jwt.decode(token, self.public_key, algorithms=["ES256"], audience=self.url,
+                                options={"require": ["exp", "iat", "sub", "aud"]})
         except jwt.PyJWTError as e:
             return "", [], f"invalid identity: {e}"
         return claims.get("sub", ""), claims.get("roles", []), ""

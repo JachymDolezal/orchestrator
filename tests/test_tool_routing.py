@@ -31,7 +31,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import asyncio
 
@@ -125,7 +124,7 @@ def net(monkeypatch):
     monkeypatch.setattr(mcp_client, "_policy_cache", {})
     monkeypatch.setattr(mcp_client.settings, "MCP_SERVER_URL", "")
     # Identity assertion = the user_id, so a test can read back whose it is.
-    monkeypatch.setattr(identity, "mint_identity_assertion", lambda user_id, roles: user_id)
+    monkeypatch.setattr(identity, "mint_identity_assertion", lambda user_id, roles, audience: user_id)
     return net
 
 

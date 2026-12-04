@@ -140,6 +140,41 @@ return '{"error": "Record not found", "suggestion": "Call list_records to find t
 **Input schema:** every parameter must have a type annotation. Use `str`, `int`, `float`, `bool`.
 Add a docstring line for each parameter explaining valid values.
 
+### Verifying who is calling
+
+Every request the orchestrator sends to an MCP server carries an
+`X-Orchestrator-Identity` header: a short-lived ES256 JWT with `sub` (the user the call is
+for), `roles`, and `aud` (this server's URL, exactly as the agent lists it in
+`mcp_servers`). A tool **list** carries one too, with `sub` = `service:orchestrator` and no
+roles. Verify it on every request, and refuse requests without a valid one — a server that
+answers anyone is reachable by anything on its network, past every tool policy:
+
+```python
+import os
+import jwt
+from jwt import PyJWKClient
+
+ORCHESTRATOR_URL = os.environ["ORCHESTRATOR_URL"]  # e.g. http://localhost:8000
+SELF_URL = os.environ["MCP_SELF_URL"]              # e.g. http://localhost:8001, as in mcp_servers
+_keys = PyJWKClient(f"{ORCHESTRATOR_URL}/identity/jwks.json")  # public key; cached
+
+def caller(ctx) -> tuple[str, list[str]]:
+    """(user, roles) of a tool call; raises jwt.PyJWTError when it does not verify."""
+    req = ctx.request_context.request
+    token = req.headers.get("x-orchestrator-identity") if req is not None else None
+    if not token:
+        raise jwt.InvalidTokenError("missing identity")
+    key = _keys.get_signing_key_from_jwt(token).key
+    claims = jwt.decode(token, key, algorithms=["ES256"], audience=SELF_URL,
+                        options={"require": ["exp", "iat", "sub", "aud"]})
+    return claims["sub"], claims.get("roles", [])
+```
+
+Take the user only from this, never from a tool argument (the model fills arguments, and a
+prompt injection can put any name there). The server holds only the public key, so it can
+verify identities but never mint one; `aud` stops it replaying an identity it received
+against another server.
+
 ### Running the MCP server
 
 ```bash

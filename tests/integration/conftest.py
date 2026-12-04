@@ -18,10 +18,9 @@ import pytest
 # Settings are read at import time in several modules; give them a sane
 # environment before anything from the orchestrator is imported.
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 from it_harness import (  # noqa: E402
-    IDENTITY_SECRET, ISSUER, WEBHOOK_SECRET, Environment, FakeJWKS, IdentityProvider, WebhookReceiver,
+    IDENTITY_PRIVATE_KEY_PEM, IDENTITY_PUBLIC_KEY, ISSUER, WEBHOOK_SECRET, Environment, FakeJWKS, IdentityProvider, WebhookReceiver,
 )
 from it_tool_server import ToolServer  # noqa: E402
 
@@ -63,7 +62,7 @@ SETTINGS = {
     "OIDC_AUDIENCE": "",
     "AUTH_DISABLED": False,
     "AUTH_PROVIDER": "keycloak",
-    "MCP_IDENTITY_SECRET": IDENTITY_SECRET,
+    "MCP_IDENTITY_PRIVATE_KEY": IDENTITY_PRIVATE_KEY_PEM,
     "MCP_SERVER_URL": "",
     "DATABASE_URL": DATABASE_URL,
     "WEBHOOK_SECRET": WEBHOOK_SECRET,
@@ -79,11 +78,11 @@ SETTINGS = {
 def _parts():
     if not _db_reachable():
         pytest.skip(f"test database not reachable ({DATABASE_URL}); run scripts/testdb_up.sh")
-    tool_server = ToolServer(IDENTITY_SECRET)
+    tool_server = ToolServer(IDENTITY_PUBLIC_KEY)
     tool_server.start(_free_port())
     # A second connector offering tools of the same names (another business
     # process, or another stage of the same one).
-    other_tool_server = ToolServer(IDENTITY_SECRET)
+    other_tool_server = ToolServer(IDENTITY_PUBLIC_KEY)
     other_tool_server.start(_free_port())
     webhook = WebhookReceiver()
     yield tool_server, other_tool_server, webhook, IdentityProvider()
@@ -112,6 +111,10 @@ def h(_parts, monkeypatch):
     tool_server, other_tool_server, webhook, idp = _parts
     for key, value in {**SETTINGS, "WEBHOOK_URL": webhook.url}.items():
         monkeypatch.setenv(key, value if isinstance(value, str) else __import__("json").dumps(value))
+    # Modules the unit tests imported first (core.auth.oidc among them) hold
+    # Settings built without these values: patch them before main's
+    # import-time checks read them, and again after for what main imports.
+    patch_settings(monkeypatch, **SETTINGS, WEBHOOK_URL=webhook.url)
     importlib.import_module("main")  # real app; import-time config checks run here
     patch_settings(monkeypatch, **SETTINGS, WEBHOOK_URL=webhook.url)
 

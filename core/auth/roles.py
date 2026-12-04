@@ -23,6 +23,13 @@ ADMIN_ROLE = "admin"
 # automated author such as a platform's coding agent, so it can build agents
 # without holding the admin role.
 AGENT_AUTHOR_ROLE = "agent-author"
+# May set which MCP servers an agent uses, nothing else. Neither an agent
+# author nor this role alone can both write an agent and pick its servers: an
+# agent's servers decide which tools (and which data) it can reach, so a
+# platform hands this role to the component that checks a server belongs with
+# the agent before attaching it (in Bailey, the daemon: one business process
+# per agent). Admins may do it too.
+CONNECTOR_ADMIN_ROLE = "connector-admin"
 
 
 def is_admin_role(roles: list[str]) -> bool:
@@ -31,6 +38,10 @@ def is_admin_role(roles: list[str]) -> bool:
 
 def can_author_agents(roles: list[str]) -> bool:
     return ADMIN_ROLE in roles or AGENT_AUTHOR_ROLE in roles
+
+
+def can_set_connectors(roles: list[str]) -> bool:
+    return ADMIN_ROLE in roles or CONNECTOR_ADMIN_ROLE in roles
 
 
 class RoleMapper(Protocol):
@@ -58,11 +69,12 @@ class GroupsClaimRoleMapper:
     ("finance", "finance-approvers").
 
     Admin comes only from ADMIN_GROUP. The orchestrator's own role names are
-    never taken from a group: a group someone happens to name "admin" or
-    "agent-author" must not grant what those roles grant here.
+    never taken from a group: a group someone happens to name "admin",
+    "agent-author" or "connector-admin" must not grant what those roles grant
+    here.
     """
 
-    _RESERVED = {ADMIN_ROLE, AGENT_AUTHOR_ROLE}
+    _RESERVED = {ADMIN_ROLE, AGENT_AUTHOR_ROLE, CONNECTOR_ADMIN_ROLE}
 
     async def get_roles(self, claims: dict, access_token: str) -> list[str]:
         groups = claims.get("groups")

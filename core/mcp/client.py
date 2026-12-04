@@ -88,7 +88,10 @@ class MCPClient:
 
     async def _fetch_tools_from_url(self, mcp_url: str) -> tuple[list[dict], dict[str, dict]]:
         """Fetch and parse tools from a single MCP server URL. Returns (tools, policy_map)."""
-        async with streamablehttp_client(f"{mcp_url}/mcp") as (read, write, _):
+        # A listing carries an identity too (no user, no roles), so a server
+        # can refuse every request that is not the orchestrator's.
+        headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(identity.LISTING_SUBJECT, [], mcp_url)}
+        async with streamablehttp_client(f"{mcp_url}/mcp", headers=headers) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 result = await session.list_tools()
@@ -293,7 +296,7 @@ class MCPClient:
 
         headers = None
         if user_id is not None:
-            headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [])}
+            headers = {identity.IDENTITY_HEADER: identity.mint_identity_assertion(user_id, roles or [], mcp_url)}
 
         async with streamablehttp_client(f"{mcp_url}/mcp", headers=headers) as (read, write, _):
             async with ClientSession(read, write) as session:

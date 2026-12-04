@@ -32,7 +32,6 @@ import os
 from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import asyncio
 import json

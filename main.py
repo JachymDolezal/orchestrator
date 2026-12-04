@@ -24,6 +24,7 @@ from api.routes.packages import router as packages_router
 from api.routes.sessions import router as sessions_router
 from api.routes.tool_policies import router as tool_policies_router, tools_router
 from api.routes.health import router as health_router
+from api.routes.identity import router as identity_router
 from config import Settings
 from core.auth.oidc import accepted_issuers
 
@@ -70,11 +71,11 @@ if settings.WEBHOOK_URL and not settings.WEBHOOK_SECRET:
 if settings.SERVICE_TOKENS:
     log.info("service tokens configured for: %s", ", ".join(sorted(settings.SERVICE_TOKENS)))
 
-if not settings.MCP_IDENTITY_SECRET:
-    raise RuntimeError(
-        "MCP_IDENTITY_SECRET is not set — the orchestrator cannot sign "
-        "identity assertions for MCP tool calls without it."
-    )
+# Fails at startup when MCP_IDENTITY_PRIVATE_KEY is missing or not an EC
+# P-256 key: the orchestrator cannot sign identities for tool calls without it.
+from core.mcp.identity import signing_key  # noqa: E402
+
+signing_key()
 
 
 @asynccontextmanager
@@ -106,6 +107,7 @@ app.include_router(tool_policies_router, dependencies=_auth_dep)
 app.include_router(tools_router, dependencies=_auth_dep)
 app.include_router(packages_router)
 app.include_router(health_router)
+app.include_router(identity_router)
 
 app.add_middleware(
     CORSMiddleware,

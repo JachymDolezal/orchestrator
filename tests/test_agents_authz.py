@@ -6,6 +6,8 @@ Spec under test:
   - any authenticated user may read agents (list / get)
   - admins and agent-authors may create / update agents and reload the tool cache;
     only admins may delete agents → 403 otherwise, and a rejected call has no side effect
+  - an agent's MCP servers are set only by admins and connector-admin; an agent author
+    cannot set them, and connector-admin cannot change anything else
   - the system prompt is shown only to admins and agent-authors
 
 Uses the real `require_auth`; only token verification and role lookup are faked.
@@ -19,7 +21,6 @@ import uuid
 from datetime import datetime, timezone
 
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import pytest
 from fastapi import FastAPI
@@ -33,12 +34,14 @@ from models.agents import AgentRecord
 ADMIN = {"Authorization": "Bearer admin-token"}
 USER = {"Authorization": "Bearer user-token"}
 AUTHOR = {"Authorization": "Bearer author-token"}
+CONNECTOR = {"Authorization": "Bearer connector-token"}
 INVALID = {"Authorization": "Bearer invalid-token"}
 
 _TOKENS = {
     "admin-token": ({"sub": "admin-1"}, ["admin"]),
     "user-token": ({"sub": "user-1"}, ["user"]),
     "author-token": ({"sub": "service:coding-agent"}, ["agent-author"]),
+    "connector-token": ({"sub": "service:bailey"}, ["connector-admin"]),
 }
 
 
@@ -243,6 +246,59 @@ def test_agent_author_can_create_and_update_agents(client, agent, store):
 def test_agent_author_cannot_delete_agents(client, agent, store):
     assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 403
     assert agent.id in store.agents
+
+
+def test_agent_author_cannot_create_an_agent_with_servers(client, store):
+    resp = client.post("/agents", json={"name": "Built", "mcp_servers": ["http://other-bp"]}, headers=AUTHOR)
+    assert resp.status_code == 403
+    assert store.agents == {}
+
+
+def test_agent_author_cannot_change_an_agents_servers(client, agent, store):
+    resp = client.put(f"/agents/{agent.id}", json={"system_prompt": "new", "mcp_servers": ["http://other-bp"]},
+                      headers=AUTHOR)
+    assert resp.status_code == 403
+    assert store.agents[agent.id].mcp_servers == []
+    assert store.agents[agent.id].system_prompt == "original"
+
+
+# ── connector-admin: an agent's servers, nothing else ────────────────────────
+
+def test_connector_admin_sets_an_agents_servers(client, agent, store):
+    resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": ["http://invoices-mcp:8080"]}, headers=CONNECTOR)
+    assert resp.status_code == 200
+    assert store.agents[agent.id].mcp_servers == ["http://invoices-mcp:8080"]
+
+
+def test_connector_admin_clears_an_agents_servers(client, agent, store):
+    agent.mcp_servers = ["http://invoices-mcp:8080"]
+    resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": []}, headers=CONNECTOR)
+    assert resp.status_code == 200
+    assert store.agents[agent.id].mcp_servers == []
+
+
+@pytest.mark.parametrize("body", [{"system_prompt": "new"}, {"system_prompt": "new", "mcp_servers": ["http://x"]},
+                                  {"allowed_roles": []}, {}])
+def test_connector_admin_cannot_change_anything_else(client, agent, store, body):
+    assert client.put(f"/agents/{agent.id}", json=body, headers=CONNECTOR).status_code == 403
+    assert store.agents[agent.id].system_prompt == "original"
+    assert store.agents[agent.id].mcp_servers == []
+
+
+def test_connector_admin_cannot_create_or_delete_agents(client, agent, store):
+    assert client.post("/agents", json={"name": "x", "mcp_servers": ["http://x"]}, headers=CONNECTOR).status_code == 403
+    assert client.delete(f"/agents/{agent.id}", headers=CONNECTOR).status_code == 403
+    assert list(store.agents) == [agent.id]
+
+
+def test_connector_admin_does_not_see_the_system_prompt(client, agent):
+    assert "system_prompt" not in client.get(f"/agents/{agent.id}", headers=CONNECTOR).json()
+
+
+def test_admin_creates_an_agent_with_servers(client, store):
+    resp = client.post("/agents", json={"name": "New", "mcp_servers": ["http://mcp:8001"]}, headers=ADMIN)
+    assert resp.status_code == 201
+    assert store.agents[resp.json()["agent_id"]].mcp_servers == ["http://mcp:8001"]
 
 
 def test_agent_author_can_reload_tools(client, reload_calls):

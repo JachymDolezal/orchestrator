@@ -27,7 +27,16 @@ import jwt
 from core.session import SessionState
 
 ISSUER = "https://issuer.integration.test"
-IDENTITY_SECRET = "integration-identity-secret"
+
+# The orchestrator's identity signing key (ES256). Tool servers get only the
+# public half, as a real connector does from GET /identity/jwks.json.
+from cryptography.hazmat.primitives import serialization as _serialization
+from cryptography.hazmat.primitives.asymmetric import ec as _ec
+
+_IDENTITY_KEY = _ec.generate_private_key(_ec.SECP256R1())
+IDENTITY_PRIVATE_KEY_PEM = _IDENTITY_KEY.private_bytes(
+    _serialization.Encoding.PEM, _serialization.PrivateFormat.PKCS8, _serialization.NoEncryption()).decode()
+IDENTITY_PUBLIC_KEY = _IDENTITY_KEY.public_key()
 WEBHOOK_SECRET = "integration-webhook-secret"
 
 # Test users: name → realm roles (as Keycloak puts them in realm_access.roles).

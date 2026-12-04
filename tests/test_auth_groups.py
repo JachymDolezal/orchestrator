@@ -16,7 +16,6 @@ Run from the repo root:
 import os
 
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import asyncio
 import time
@@ -121,7 +120,8 @@ def test_admin_comes_only_from_the_admin_group(monkeypatch):
 
 
 def test_group_named_like_an_orchestrator_role_grants_nothing(monkeypatch):
-    got = group_roles({"groups": ["admin", "agent-author", "finance"]}, monkeypatch, admin_group="ops")
+    got = group_roles({"groups": ["admin", "agent-author", "connector-admin", "finance"]}, monkeypatch,
+                      admin_group="ops")
     assert got == ["finance"]
 
 

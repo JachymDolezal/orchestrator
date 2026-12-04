@@ -139,6 +139,40 @@ Install in any frontend app:
 
 No auth required (npm install runs at build time, not in a browser session).
 
+### Agents
+```
+POST   /agents                     — create an agent (admin, agent-author)
+GET    /agents                     — list agents (any signed-in user; system prompt only for authors)
+GET    /agents/{agent_id}          — one agent
+PUT    /agents/{agent_id}          — change it (see below for who may change what)
+DELETE /agents/{agent_id}          — delete it (admin)
+POST   /agents/tools/reload        — drop cached tool lists (admin, agent-author)
+```
+
+Who may change what:
+
+| Role | Name, prompt, model, metadata, `allowed_roles` | `mcp_servers` |
+|---|---|---|
+| `admin` | yes | yes |
+| `agent-author` | yes | no |
+| `connector-admin` | no | yes |
+
+An agent's servers decide which tools, and so which data and actions, it can reach. Writing
+agents and picking their servers are therefore separate rights: a platform gives `agent-author`
+to whatever builds agents (a coding agent) and `connector-admin` to the component that checks a
+server belongs with an agent before attaching it. Both are usually service tokens
+(`SERVICE_TOKENS`); a group named after any of these roles never grants it.
+
+### Identity for MCP servers
+```
+GET /identity/jwks.json      — the public key MCP servers verify X-Orchestrator-Identity with (no auth)
+```
+
+Every call (and every tool listing) the orchestrator makes to an MCP server carries a
+short-lived ES256 JWT naming the user (`sub`, `roles`) and the server it is for (`aud`). A
+server verifies it with this public key and refuses requests without one; see
+"Verifying who is calling" in CLAUDE.md.
+
 ### Tool policies (admin)
 ```
 GET    /tools                                — every tool of the agents' servers: (tool, server), declared risk, policy
@@ -245,7 +279,9 @@ Supported policy fields:
 | `OIDC_ISSUER_URLS` | `""` | Several accepted issuers, comma-separated; takes precedence over `OIDC_ISSUER_URL`. Each token is checked against the key set of the issuer it names |
 | `OIDC_AUDIENCE` | `""` | Required `aud` value in access tokens, e.g. `orchestrator-api` |
 | `AUTH_PROVIDER` | `keycloak` | Selects the role mapper: `keycloak` reads `realm_access.roles`; `groups` reads the standard `groups` claim, each group a role |
-| `ADMIN_GROUP` | `""` | With `AUTH_PROVIDER=groups`: the group whose members are orchestrator admins. Groups named `admin` or `agent-author` never grant those roles |
+| `ADMIN_GROUP` | `""` | With `AUTH_PROVIDER=groups`: the group whose members are orchestrator admins. Groups named `admin`, `agent-author` or `connector-admin` never grant those roles |
+| `MCP_IDENTITY_PRIVATE_KEY` | *(required)* | EC P-256 private key (PEM) that signs the `X-Orchestrator-Identity` header sent to MCP servers (ES256, `aud` = the server's URL). Its public key is served at `GET /identity/jwks.json`. Generate with `openssl ecparam -name prime256v1 -genkey -noout \| openssl pkcs8 -topk8 -nocrypt` |
+| `SERVICE_TOKENS` | `{}` | Machine callers as JSON, `{"<name>": {"sha256": "<hex of the token>", "roles": [...]}}`; the caller is `service:<name>` |
 | `EXTRA_CA_DIR` | `/usr/local/share/ca-certificates/custom` | Extra CA certificates (`.crt`/`.pem`) trusted for HTTPS, e.g. an issuer with a private CA (Docker image only) |
 | `AUTH_DISABLED` | `false` | Local dev only — skip token checks; requires `HOST_URL=127.0.0.1` |
 | `AUTH_DISABLED_USER_ID` / `AUTH_DISABLED_ROLES` | `local-dev` / `["admin"]` | Identity assumed when auth is disabled |

@@ -15,7 +15,6 @@ Run from the repo root:
 import os
 
 os.environ.setdefault("LLM_API_KEY", "test")
-os.environ.setdefault("MCP_IDENTITY_SECRET", "test")
 
 import asyncio
 

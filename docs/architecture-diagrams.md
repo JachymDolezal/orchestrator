@@ -191,9 +191,9 @@ sequenceDiagram
     LLM-->>ORCH: tool_call(list_pending_invoices)
     ORCH-->>FE: SSE tool_call.started
     ORCH->>ORCH: handle_tool(): is_tool_allowed(tool, roles, store) -> true
-    ORCH->>ORCH: mint_identity_assertion(user_id, roles) — HS256, MCP_IDENTITY_TTL_SECONDS
+    ORCH->>ORCH: mint_identity_assertion(user_id, roles, server) — ES256, aud = server, MCP_IDENTITY_TTL_SECONDS
     ORCH->>MCP: call_tool via streamable-http<br/>header X-Orchestrator-Identity: jwt
-    MCP->>MCP: verify identity signature
+    MCP->>MCP: verify identity (public key from /identity/jwks.json, aud = itself)
     MCP->>MCP: apply object-level scoping (§3.8)<br/>non-manager: submitted_by == sub
     Note right of MCP: Known gap: sub is a Keycloak UUID,<br/>mock submitted_by is an email — never matches
     MCP-->>ORCH: result
