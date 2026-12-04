@@ -22,11 +22,11 @@ class Settings(BaseSettings):
     OIDC_ISSUER_URLS: str = ""
     OIDC_AUDIENCE: str = ""
     # How roles are read from a verified token: "keycloak" (realm_access.roles)
-    # or "bailey" (the groups claim, Bailey group slugs).
+    # or "groups" (the standard groups claim; each group is a role).
     AUTH_PROVIDER: str = "keycloak"
-    # AUTH_PROVIDER=bailey: the Bailey group whose members are orchestrator
-    # admins. Empty = no signed-in person is admin (service tokens still can be).
-    BAILEY_ADMIN_GROUP: str = ""
+    # AUTH_PROVIDER=groups: the group whose members are orchestrator admins.
+    # Empty = no signed-in person is admin (service tokens still can be).
+    ADMIN_GROUP: str = ""
     AUTH_DISABLED: bool = False
     AUTH_DISABLED_USER_ID: str = "local-dev"
     AUTH_DISABLED_ROLES: list[str] = ["admin"]

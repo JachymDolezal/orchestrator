@@ -19,8 +19,9 @@ settings = Settings()
 # all check the same thing instead of each keeping their own copy.
 ADMIN_ROLE = "admin"
 # May create and change agents (their prompt, servers and who may start them),
-# nothing else: not tool policies, risks or approvers (R8). Meant for Bailey's
-# coding agent, so it can build agents without holding the admin role.
+# nothing else: not tool policies, risks or approvers (R8). Meant for an
+# automated author such as a platform's coding agent, so it can build agents
+# without holding the admin role.
 AGENT_AUTHOR_ROLE = "agent-author"
 
 
@@ -50,15 +51,15 @@ class KeycloakRoleMapper:
         return [r for r in roles if isinstance(r, str)]
 
 
-class BaileyRoleMapper:
-    """Reads Bailey's `groups` claim: the caller's Bailey group slugs, which
-    the server's own issuer (bailey-auth.<domain>) puts in every app token.
-    Each slug is a role as-is, so tool policies and approvers name Bailey
-    groups ("finance", "finance-approvers").
+class GroupsClaimRoleMapper:
+    """Reads the standard `groups` claim, which many identity providers put in
+    their tokens (Bailey, Okta, Authentik, Keycloak with a group mapper). Each
+    group is a role as-is, so tool policies and approvers name groups
+    ("finance", "finance-approvers").
 
-    Admin comes only from BAILEY_ADMIN_GROUP. The orchestrator's own role
-    names are never taken from a slug: a Bailey group someone happens to name
-    "admin" or "agent-author" must not grant what those roles grant here.
+    Admin comes only from ADMIN_GROUP. The orchestrator's own role names are
+    never taken from a group: a group someone happens to name "admin" or
+    "agent-author" must not grant what those roles grant here.
     """
 
     _RESERVED = {ADMIN_ROLE, AGENT_AUTHOR_ROLE}
@@ -67,17 +68,17 @@ class BaileyRoleMapper:
         groups = claims.get("groups")
         if not isinstance(groups, list):
             return []
-        slugs = [g for g in groups if isinstance(g, str) and g]
-        roles = [g for g in slugs if g not in self._RESERVED]
-        admin_group = settings.BAILEY_ADMIN_GROUP
-        if admin_group and admin_group in slugs:
+        names = [g for g in groups if isinstance(g, str) and g]
+        roles = [g for g in names if g not in self._RESERVED]
+        admin_group = settings.ADMIN_GROUP
+        if admin_group and admin_group in names:
             roles.append(ADMIN_ROLE)
         return roles
 
 
 _MAPPERS: dict[str, type[RoleMapper]] = {
     "keycloak": KeycloakRoleMapper,
-    "bailey": BaileyRoleMapper,
+    "groups": GroupsClaimRoleMapper,
 }
 
 

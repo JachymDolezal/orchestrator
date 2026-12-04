@@ -241,9 +241,12 @@ Supported policy fields:
 | `LLM_MODEL` | *(required)* | Model identifier, e.g. `openai/gpt-4o` or `anthropic/claude-sonnet-4-6` |
 | `LLM_API_KEY` | *(required)* | Provider or LLM proxy API key |
 | `LLM_BASE_URL` | `""` | LLM proxy URL (OpenAI-compatible); empty = use provider directly |
-| `OIDC_ISSUER_URL` | `""` | Keycloak realm URL; required unless `AUTH_DISABLED=true` |
+| `OIDC_ISSUER_URL` | `""` | Issuer URL (e.g. a Keycloak realm); required unless `AUTH_DISABLED=true` or `OIDC_ISSUER_URLS` is set |
+| `OIDC_ISSUER_URLS` | `""` | Several accepted issuers, comma-separated; takes precedence over `OIDC_ISSUER_URL`. Each token is checked against the key set of the issuer it names |
 | `OIDC_AUDIENCE` | `""` | Required `aud` value in access tokens, e.g. `orchestrator-api` |
-| `AUTH_PROVIDER` | `keycloak` | Selects the role mapper (reads `realm_access.roles`) |
+| `AUTH_PROVIDER` | `keycloak` | Selects the role mapper: `keycloak` reads `realm_access.roles`; `groups` reads the standard `groups` claim, each group a role |
+| `ADMIN_GROUP` | `""` | With `AUTH_PROVIDER=groups`: the group whose members are orchestrator admins. Groups named `admin` or `agent-author` never grant those roles |
+| `EXTRA_CA_DIR` | `/usr/local/share/ca-certificates/custom` | Extra CA certificates (`.crt`/`.pem`) trusted for HTTPS, e.g. an issuer with a private CA (Docker image only) |
 | `AUTH_DISABLED` | `false` | Local dev only — skip token checks; requires `HOST_URL=127.0.0.1` |
 | `AUTH_DISABLED_USER_ID` / `AUTH_DISABLED_ROLES` | `local-dev` / `["admin"]` | Identity assumed when auth is disabled |
 | `MCP_SERVER_URL` | `http://localhost:8001` | MCP server base URL |

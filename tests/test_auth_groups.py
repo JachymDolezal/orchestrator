@@ -1,4 +1,4 @@
-"""Token verification with several issuers, and Bailey's group-based roles.
+"""Token verification with several issuers, and roles from the groups claim.
 
 Spec under test:
   - a token is accepted only from an issuer in OIDC_ISSUER_URLS (else OIDC_ISSUER_URL),
@@ -6,7 +6,7 @@ Spec under test:
   - a token naming one accepted issuer but signed with another's key is rejected
   - an unaccepted issuer is rejected before any key set is fetched
   - with OIDC_AUDIENCE set, a token for another audience is rejected
-  - AUTH_PROVIDER=bailey: roles are the `groups` slugs; only BAILEY_ADMIN_GROUP
+  - AUTH_PROVIDER=groups: roles are the `groups` entries; only ADMIN_GROUP
     grants admin, and a group named like an orchestrator role grants nothing
 
 Run from the repo root:
@@ -27,8 +27,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from core.auth import oidc, roles
 
-BAILEY = "https://bailey-auth.example.test"
-AGENT = "https://agent-auth.example.test"
+PRIMARY = "https://auth.example.test"
+SECOND = "https://second-auth.example.test"
 OTHER = "https://evil.example.test"
 
 
@@ -54,12 +54,12 @@ class FakeJWKS:
 
 @pytest.fixture
 def issuers(monkeypatch):
-    bailey, agent = Issuer(BAILEY), Issuer(AGENT)
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", f"{BAILEY}, {AGENT}")
+    primary, second = Issuer(PRIMARY), Issuer(SECOND)
+    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", f"{PRIMARY}, {SECOND}")
     monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", "")
     monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "bitswan-apps")
-    monkeypatch.setattr(oidc, "_jwks_clients", {BAILEY: FakeJWKS(bailey), AGENT: FakeJWKS(agent)})
-    return bailey, agent
+    monkeypatch.setattr(oidc, "_jwks_clients", {PRIMARY: FakeJWKS(primary), SECOND: FakeJWKS(second)})
+    return primary, second
 
 
 def verify(token):
@@ -67,15 +67,15 @@ def verify(token):
 
 
 def test_each_accepted_issuer_verifies_its_own_tokens(issuers):
-    bailey, agent = issuers
-    assert verify(bailey.token())["iss"] == BAILEY
-    assert verify(agent.token())["iss"] == AGENT
+    primary, second = issuers
+    assert verify(primary.token())["iss"] == PRIMARY
+    assert verify(second.token())["iss"] == SECOND
 
 
 def test_token_naming_one_issuer_signed_by_another_is_rejected(issuers):
-    bailey, agent = issuers
+    primary, second = issuers
     with pytest.raises(oidc.AuthError):
-        verify(agent.token(iss=BAILEY))
+        verify(second.token(iss=PRIMARY))
 
 
 def test_unaccepted_issuer_is_rejected_before_any_key_fetch(issuers, monkeypatch):
@@ -87,44 +87,44 @@ def test_unaccepted_issuer_is_rejected_before_any_key_fetch(issuers, monkeypatch
 
 
 def test_token_for_another_audience_is_rejected(issuers):
-    bailey, _ = issuers
+    primary, _ = issuers
     with pytest.raises(oidc.AuthError):
-        verify(bailey.token(aud="some-other-app"))
+        verify(primary.token(aud="some-other-app"))
 
 
 def test_single_issuer_setting_still_works(monkeypatch):
-    bailey = Issuer(BAILEY)
+    primary = Issuer(PRIMARY)
     monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", "")
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", BAILEY)
+    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", PRIMARY)
     monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "")
-    monkeypatch.setattr(oidc, "_jwks_clients", {BAILEY: FakeJWKS(bailey)})
-    assert oidc.accepted_issuers() == [BAILEY]
-    assert verify(bailey.token())["sub"] == "alice@example.test"
+    monkeypatch.setattr(oidc, "_jwks_clients", {PRIMARY: FakeJWKS(primary)})
+    assert oidc.accepted_issuers() == [PRIMARY]
+    assert verify(primary.token())["sub"] == "alice@example.test"
 
 
-# ── AUTH_PROVIDER=bailey ─────────────────────────────────────────────────────
+# ── AUTH_PROVIDER=groups ─────────────────────────────────────────────────────
 
-def bailey_roles(claims, monkeypatch, admin_group=""):
-    monkeypatch.setattr(roles.settings, "BAILEY_ADMIN_GROUP", admin_group)
-    return asyncio.run(roles.BaileyRoleMapper().get_roles(claims, "token"))
+def group_roles(claims, monkeypatch, admin_group=""):
+    monkeypatch.setattr(roles.settings, "ADMIN_GROUP", admin_group)
+    return asyncio.run(roles.GroupsClaimRoleMapper().get_roles(claims, "token"))
 
 
 def test_groups_are_roles(monkeypatch):
-    assert bailey_roles({"groups": ["finance", "finance-approvers"]}, monkeypatch) == [
+    assert group_roles({"groups": ["finance", "finance-approvers"]}, monkeypatch) == [
         "finance", "finance-approvers"]
 
 
 def test_admin_comes_only_from_the_admin_group(monkeypatch):
-    assert "admin" in bailey_roles({"groups": ["ops"]}, monkeypatch, admin_group="ops")
-    assert "admin" not in bailey_roles({"groups": ["finance"]}, monkeypatch, admin_group="ops")
-    assert "admin" not in bailey_roles({"groups": ["ops"]}, monkeypatch, admin_group="")
+    assert "admin" in group_roles({"groups": ["ops"]}, monkeypatch, admin_group="ops")
+    assert "admin" not in group_roles({"groups": ["finance"]}, monkeypatch, admin_group="ops")
+    assert "admin" not in group_roles({"groups": ["ops"]}, monkeypatch, admin_group="")
 
 
 def test_group_named_like_an_orchestrator_role_grants_nothing(monkeypatch):
-    got = bailey_roles({"groups": ["admin", "agent-author", "finance"]}, monkeypatch, admin_group="ops")
+    got = group_roles({"groups": ["admin", "agent-author", "finance"]}, monkeypatch, admin_group="ops")
     assert got == ["finance"]
 
 
 @pytest.mark.parametrize("claims", [{}, {"groups": "finance"}, {"groups": [1, None, ""]}])
 def test_missing_or_malformed_groups_give_no_roles(claims, monkeypatch):
-    assert bailey_roles(claims, monkeypatch, admin_group="ops") == []
+    assert group_roles(claims, monkeypatch, admin_group="ops") == []

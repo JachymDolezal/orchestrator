@@ -58,8 +58,8 @@ if not settings.AUTH_DISABLED:
             "whichever client it was issued to.",
             ", ".join(accepted_issuers()),
         )
-    if settings.AUTH_PROVIDER == "bailey" and not settings.BAILEY_ADMIN_GROUP:
-        log.warning("BAILEY_ADMIN_GROUP is not set — no signed-in person is an orchestrator admin.")
+    if settings.AUTH_PROVIDER == "groups" and not settings.ADMIN_GROUP:
+        log.warning("ADMIN_GROUP is not set — no signed-in person is an orchestrator admin.")
 
 if settings.WEBHOOK_URL and not settings.WEBHOOK_SECRET:
     raise RuntimeError(
