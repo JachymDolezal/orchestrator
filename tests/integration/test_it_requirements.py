@@ -428,6 +428,34 @@ def test_R8_agent_author_cannot_pick_an_agents_servers(h):
     h.run(scenario)
 
 
+def test_R10_deleting_an_agent_keeps_its_sessions_and_their_history(h):
+    """Bailey's daemon (agent-author) removes the agent of a removed deployment.
+    The conversations held with it stay, as the audit trail, and a request
+    waiting in one can still be decided."""
+    headers = _service_token(h, ["agent-author"])
+
+    async def scenario(h):
+        await allow_pay_supplier(h)
+        agent_id = await h.create_agent()
+        sid = await h.start_session("alice", agent_id=agent_id)
+        await h.turn(sid, call("pay_supplier", supplier="ACME", amount=5000))
+        (request,) = h.approval_requests(sid)
+
+        r = await h.api("DELETE", f"/agents/{agent_id}", user=None, headers=headers)
+        assert r.status_code == 204, r.text
+        assert (await h.api("GET", f"/agents/{agent_id}")).status_code == 404
+
+        row = (await h.sql("SELECT agent_id FROM sessions WHERE id = :id", id=sid)).one()
+        assert row.agent_id is None
+        messages = (await h.sql("SELECT count(*) FROM messages WHERE session_id = :id", id=sid)).scalar_one()
+        assert messages > 0
+
+        r = await h.respond(request.request_id, True, sid=sid)
+        assert r.status_code == 200, r.text
+        assert len(h.tools.calls_to("pay_supplier")) == 1
+    h.run(scenario)
+
+
 def test_R8_connector_admin_sets_only_an_agents_servers(h):
     """The platform component that checks a server belongs with the agent attaches it."""
     headers = _service_token(h, ["connector-admin"])

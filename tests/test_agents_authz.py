@@ -4,8 +4,8 @@ Spec under test:
   - every /agents route requires a valid token → 401 otherwise
   - unauthenticated callers get 401 for any agent id, existing or not (no ID enumeration)
   - any authenticated user may read agents (list / get)
-  - admins and agent-authors may create / update agents and reload the tool cache;
-    only admins may delete agents → 403 otherwise, and a rejected call has no side effect
+  - admins and agent-authors may create / update / delete agents and reload the tool
+    cache → 403 otherwise, and a rejected call has no side effect
   - an agent's MCP servers are set only by admins and connector-admin; an agent author
     cannot set them, and connector-admin cannot change anything else
   - the system prompt is shown only to admins and agent-authors
@@ -243,9 +243,10 @@ def test_agent_author_can_create_and_update_agents(client, agent, store):
     assert store.agents[agent.id].system_prompt == "new"
 
 
-def test_agent_author_cannot_delete_agents(client, agent, store):
-    assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 403
-    assert agent.id in store.agents
+def test_agent_author_can_delete_agents(client, agent, store):
+    """The platform that deploys an agent removes it with its deployment."""
+    assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 204
+    assert agent.id not in store.agents
 
 
 def test_agent_author_cannot_create_an_agent_with_servers(client, store):

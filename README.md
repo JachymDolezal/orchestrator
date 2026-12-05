@@ -145,7 +145,7 @@ POST   /agents                     — create an agent (admin, agent-author)
 GET    /agents                     — list agents (any signed-in user; system prompt only for authors)
 GET    /agents/{agent_id}          — one agent
 PUT    /agents/{agent_id}          — change it (see below for who may change what)
-DELETE /agents/{agent_id}          — delete it (admin)
+DELETE /agents/{agent_id}          — delete it (admin, agent-author)
 POST   /agents/tools/reload        — drop cached tool lists (admin, agent-author)
 ```
 
@@ -340,13 +340,3 @@ orchestrator/
 │   └── test_tool_confirm.py — integration test (approval flow)
 └── docker-compose.yml       — PostgreSQL 16
 ```
-
-## Roadmap
-
-- [ ] OAuth / Keycloak JWT auth with role-based approval routing
-- [ ] Planning loop with structured plan objects and `plan.*` SSE events
-- [ ] Session & agent management UI
-- [ ] **Native workflow registry** — first-class `POST /workflows` / `GET /workflows` endpoints on the orchestrator itself; workflows stored centrally, auto-injected as tools (`list_workflows`, `get_workflow_instructions`) into every agent session without requiring MCP server changes. Currently implemented as an app-level pattern (see `CLAUDE.md → Workflows`).
-- [ ] **Conversation logging** — persist full interaction traces (user messages, assistant turns, tool calls + args + results, approval decisions, token counts, duration) to a `conversation_logs` table at session completion. Expose `GET /logs`, `GET /logs/{session_id}`, and `GET /logs/export` (NDJSON) for analysis and research use.
-- [x] **Docs endpoint** — `GET /docs/integration` serving the integration guide (CLAUDE.md) as structured JSON/markdown so a Claude agent with only orchestrator API access can discover how to wire up a frontend. Also expose `GET /docs/system-prompt-guide`, `GET /docs/ui-components`.
-- [x] **npm package serving** — `@bitswan/orchestrator-ui` tarball served at `GET /packages/orchestrator-ui-latest.tgz`. Install via `"@bitswan/orchestrator-ui": "http://<orchestrator-host>/packages/orchestrator-ui-latest.tgz"`. Exports: `useOrchestratorChat`, `ApprovalCard`, `ToolCallBadge`, `MarkdownMessage`, `normalizeInternalPath`, and all TypeScript event types.

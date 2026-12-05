@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.deps import AuthContext, get_agent, get_store, require_auth, is_admin
+from api.deps import AuthContext, get_agent, get_store, require_auth
 from core.auth.roles import can_author_agents, can_set_connectors
 from core.mcp.client import mcp_client
 from models.agents import AgentRecord
@@ -119,8 +119,11 @@ async def update_agent(body: AgentUpdateRequest, auth=Depends(require_auth), age
 
 @router.delete("/{agent_id}", status_code=204)
 async def delete_agent(auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent), store=Depends(get_store)):
-    if not is_admin(auth):
-        raise HTTPException(status_code=403, detail="Only admin endpoint")
+    # Open to agent authors, so the platform that deploys agents can also
+    # remove them. It grants nothing, and an author could already silence an
+    # agent through its prompt. Sessions held with it stay, with their
+    # messages and approval requests, as the audit trail (agent_id → NULL).
+    _require_author(auth)
 
     await store.delete_agent(agent.id)
     audit.info("agent deleted id=%s by=%s", agent.id, auth.user_id)
