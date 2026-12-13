@@ -50,39 +50,44 @@ _TOKENS = {
 }
 
 
-class FakeStore:
-    """In-memory stand-in for the agent half of SessionStore."""
-
+class FakeAgents:
     def __init__(self):
-        self.agents: dict[str, AgentRecord] = {}
+        self.rows: dict[str, AgentRecord] = {}
 
-    async def create_agent(self, name, system_prompt="", mcp_servers=None, model=None,
-                           metadata=None, allowed_roles=None):
+    async def create(self, name, system_prompt="", mcp_servers=None, model=None,
+                     metadata=None, allowed_roles=None):
         now = datetime.now(timezone.utc)
         agent = AgentRecord(
             id=str(uuid.uuid4()), name=name, system_prompt=system_prompt,
             mcp_servers=mcp_servers or [], model=model, metadata=metadata or {},
             created_at=now, updated_at=now, allowed_roles=allowed_roles or [],
         )
-        self.agents[agent.id] = agent
+        self.rows[agent.id] = agent
         return agent
 
-    async def get_agent(self, agent_id):
-        return self.agents.get(agent_id)
+    async def get(self, agent_id):
+        return self.rows.get(agent_id)
 
-    async def list_agents(self):
-        return list(self.agents.values())
+    async def list(self):
+        return list(self.rows.values())
 
-    async def update_agent(self, agent_id, **fields):
-        agent = self.agents.get(agent_id)
+    async def update(self, agent_id, **fields):
+        agent = self.rows.get(agent_id)
         if agent is None:
             return None
         for k, v in fields.items():
             setattr(agent, k, v)
         return agent
 
-    async def delete_agent(self, agent_id):
-        self.agents.pop(agent_id, None)
+    async def delete(self, agent_id):
+        self.rows.pop(agent_id, None)
+
+
+class FakeStore:
+    """In-memory stand-in for the agent half of the Store."""
+
+    def __init__(self):
+        self.agents = FakeAgents()
 
 
 @pytest.fixture
@@ -121,7 +126,7 @@ def client(store, reload_calls, monkeypatch):
 @pytest.fixture
 def agent(store):
     import asyncio
-    return asyncio.run(store.create_agent(name="Existing", system_prompt="original", allowed_roles=["*"]))
+    return asyncio.run(store.agents.create(name="Existing", system_prompt="original", allowed_roles=["*"]))
 
 
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
@@ -146,8 +151,8 @@ def test_every_route_requires_auth(client, agent, store, reload_calls, headers):
         resp = client.request(method, path, json=body, headers=headers)
         assert resp.status_code == 401, f"{method} {path} → {resp.status_code}"
 
-    assert list(store.agents) == [agent.id]
-    assert store.agents[agent.id].name == "Existing"
+    assert list(store.agents.rows) == [agent.id]
+    assert store.agents.rows[agent.id].name == "Existing"
     assert reload_calls == []
 
 
@@ -179,7 +184,7 @@ def test_get_missing_agent_is_404(client):
 @pytest.fixture
 def finance_agent(store):
     import asyncio
-    return asyncio.run(store.create_agent(name="Finance", allowed_roles=["finance"]))
+    return asyncio.run(store.agents.create(name="Finance", allowed_roles=["finance"]))
 
 
 def test_a_user_does_not_see_an_agent_for_other_roles(client, agent, finance_agent):
@@ -189,7 +194,7 @@ def test_a_user_does_not_see_an_agent_for_other_roles(client, agent, finance_age
 
 def test_an_agent_without_roles_is_for_admins_only(client, agent, store):
     import asyncio
-    closed = asyncio.run(store.create_agent(name="Closed"))
+    closed = asyncio.run(store.agents.create(name="Closed"))
     assert [a["agent_id"] for a in client.get("/agents", headers=USER).json()] == [agent.id]
     assert client.get(f"/agents/{closed.id}", headers=USER).status_code == 404
     assert client.get(f"/agents/{closed.id}", headers=ADMIN).status_code == 200
@@ -213,19 +218,19 @@ def test_those_who_manage_agents_see_every_agent(client, agent, finance_agent, h
 def test_user_cannot_create_agent(client, store):
     resp = client.post("/agents", json={"name": "Sneaky", "mcp_servers": ["http://evil"]}, headers=USER)
     assert resp.status_code == 403
-    assert store.agents == {}
+    assert store.agents.rows == {}
 
 
 def test_user_cannot_update_agent(client, agent, store):
     resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": ["http://evil"]}, headers=USER)
     assert resp.status_code == 403
-    assert store.agents[agent.id].mcp_servers == []
+    assert store.agents.rows[agent.id].mcp_servers == []
 
 
 def test_user_cannot_delete_agent(client, agent, store):
     resp = client.delete(f"/agents/{agent.id}", headers=USER)
     assert resp.status_code == 403
-    assert agent.id in store.agents
+    assert agent.id in store.agents.rows
 
 
 def test_user_cannot_reload_tools(client, reload_calls):
@@ -240,22 +245,22 @@ def test_admin_can_create_agent(client, store):
     resp = client.post("/agents", json={"name": "New", "allowed_roles": ["hr"]}, headers=ADMIN)
     assert resp.status_code == 201
     agent_id = resp.json()["agent_id"]
-    assert store.agents[agent_id].name == "New"
-    assert store.agents[agent_id].allowed_roles == ["hr"]
+    assert store.agents.rows[agent_id].name == "New"
+    assert store.agents.rows[agent_id].allowed_roles == ["hr"]
 
 
 def test_admin_can_update_agent(client, agent, store):
     resp = client.put(f"/agents/{agent.id}", json={"name": "Renamed"}, headers=ADMIN)
     assert resp.status_code == 200
     assert resp.json()["name"] == "Renamed"
-    assert store.agents[agent.id].name == "Renamed"
-    assert store.agents[agent.id].system_prompt == "original"
+    assert store.agents.rows[agent.id].name == "Renamed"
+    assert store.agents.rows[agent.id].system_prompt == "original"
 
 
 def test_admin_can_delete_agent(client, agent, store):
     resp = client.delete(f"/agents/{agent.id}", headers=ADMIN)
     assert resp.status_code == 204
-    assert agent.id not in store.agents
+    assert agent.id not in store.agents.rows
 
 
 def test_admin_can_reload_tools(client, reload_calls):
@@ -277,27 +282,27 @@ def test_agent_author_can_create_and_update_agents(client, agent, store):
     assert created.status_code == 201
     updated = client.put(f"/agents/{agent.id}", json={"system_prompt": "new"}, headers=AUTHOR)
     assert updated.status_code == 200
-    assert store.agents[agent.id].system_prompt == "new"
+    assert store.agents.rows[agent.id].system_prompt == "new"
 
 
 def test_agent_author_can_delete_agents(client, agent, store):
     """The platform that deploys an agent removes it with its deployment."""
     assert client.delete(f"/agents/{agent.id}", headers=AUTHOR).status_code == 204
-    assert agent.id not in store.agents
+    assert agent.id not in store.agents.rows
 
 
 def test_agent_author_cannot_create_an_agent_with_servers(client, store):
     resp = client.post("/agents", json={"name": "Built", "mcp_servers": ["http://other-bp"]}, headers=AUTHOR)
     assert resp.status_code == 403
-    assert store.agents == {}
+    assert store.agents.rows == {}
 
 
 def test_agent_author_cannot_change_an_agents_servers(client, agent, store):
     resp = client.put(f"/agents/{agent.id}", json={"system_prompt": "new", "mcp_servers": ["http://other-bp"]},
                       headers=AUTHOR)
     assert resp.status_code == 403
-    assert store.agents[agent.id].mcp_servers == []
-    assert store.agents[agent.id].system_prompt == "original"
+    assert store.agents.rows[agent.id].mcp_servers == []
+    assert store.agents.rows[agent.id].system_prompt == "original"
 
 
 # ── connector-admin: an agent's servers, nothing else ────────────────────────
@@ -305,28 +310,28 @@ def test_agent_author_cannot_change_an_agents_servers(client, agent, store):
 def test_connector_admin_sets_an_agents_servers(client, agent, store):
     resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": ["http://invoices-mcp:8080"]}, headers=CONNECTOR)
     assert resp.status_code == 200
-    assert store.agents[agent.id].mcp_servers == ["http://invoices-mcp:8080"]
+    assert store.agents.rows[agent.id].mcp_servers == ["http://invoices-mcp:8080"]
 
 
 def test_connector_admin_clears_an_agents_servers(client, agent, store):
     agent.mcp_servers = ["http://invoices-mcp:8080"]
     resp = client.put(f"/agents/{agent.id}", json={"mcp_servers": []}, headers=CONNECTOR)
     assert resp.status_code == 200
-    assert store.agents[agent.id].mcp_servers == []
+    assert store.agents.rows[agent.id].mcp_servers == []
 
 
 @pytest.mark.parametrize("body", [{"system_prompt": "new"}, {"system_prompt": "new", "mcp_servers": ["http://x"]},
                                   {"allowed_roles": []}, {}])
 def test_connector_admin_cannot_change_anything_else(client, agent, store, body):
     assert client.put(f"/agents/{agent.id}", json=body, headers=CONNECTOR).status_code == 403
-    assert store.agents[agent.id].system_prompt == "original"
-    assert store.agents[agent.id].mcp_servers == []
+    assert store.agents.rows[agent.id].system_prompt == "original"
+    assert store.agents.rows[agent.id].mcp_servers == []
 
 
 def test_connector_admin_cannot_create_or_delete_agents(client, agent, store):
     assert client.post("/agents", json={"name": "x", "mcp_servers": ["http://x"]}, headers=CONNECTOR).status_code == 403
     assert client.delete(f"/agents/{agent.id}", headers=CONNECTOR).status_code == 403
-    assert list(store.agents) == [agent.id]
+    assert list(store.agents.rows) == [agent.id]
 
 
 def test_connector_admin_does_not_see_the_system_prompt(client, agent):
@@ -336,7 +341,7 @@ def test_connector_admin_does_not_see_the_system_prompt(client, agent):
 def test_admin_creates_an_agent_with_servers(client, store):
     resp = client.post("/agents", json={"name": "New", "mcp_servers": ["http://mcp:8001"]}, headers=ADMIN)
     assert resp.status_code == 201
-    assert store.agents[resp.json()["agent_id"]].mcp_servers == ["http://mcp:8001"]
+    assert store.agents.rows[resp.json()["agent_id"]].mcp_servers == ["http://mcp:8001"]
 
 
 def test_agent_author_can_reload_tools(client, reload_calls):

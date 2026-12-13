@@ -141,7 +141,7 @@ async def handle(
         }],
     )
     session.messages.append(assistant_msg)
-    await store.add_message(session.session_id, assistant_msg)
+    await store.sessions.add_message(session.session_id, assistant_msg)
 
     await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(
         call_id=call_id, tool=tool_name, args=tool_args,
@@ -158,7 +158,7 @@ async def handle(
 
     tool_msg = ModelMessage(role=Role.tool, content=result, tool_call_id=call_id)
     session.messages.append(tool_msg)
-    await store.add_message(session.session_id, tool_msg)
+    await store.sessions.add_message(session.session_id, tool_msg)
 
     await session.emit(ToolCallResultEvent(data=ToolCallResultPayload(
         call_id=call_id, tool=tool_name, result=result,

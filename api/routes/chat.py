@@ -29,7 +29,7 @@ async def post_message(
     engine = Depends(get_engine),
     auth: AuthContext = Depends(require_auth),
 ):
-    session = await store.get_session(session_id)
+    session = await store.sessions.get(session_id)
     # Sessions are created only by POST /sessions, which checks the agent's
     # allowed roles; creating one here would skip that check. Same 404 for a
     # missing and a foreign session, so the ID's existence is not confirmed.

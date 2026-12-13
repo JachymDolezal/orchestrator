@@ -11,7 +11,7 @@ from config import get_settings
 from core.auth.oidc import AuthError, verify_token
 from core.auth.roles import get_roles, is_admin_role
 from core.session import Session
-from core.store import SessionStore
+from core.store import Store
 from core.engine.loop import Engine
 from models.agents import AgentRecord
 
@@ -90,7 +90,7 @@ async def require_auth(
     return ctx
 
 
-def get_store(request: Request) -> SessionStore:
+def get_store(request: Request) -> Store:
     return request.app.state.store
 
 def get_engine(request: Request) -> Engine:
@@ -102,7 +102,7 @@ async def get_session(
     store=Depends(get_store),
     auth: AuthContext = Depends(require_auth),
 ) -> Session:
-    session = await store.get_session(session_id)
+    session = await store.sessions.get(session_id)
     # Same 404 whether the session doesn't exist or the caller doesn't own
     # it — a distinguishing 403 would confirm the session ID is real
     # (enumeration), see docs/security-requirements.md §3.4.
@@ -112,7 +112,7 @@ async def get_session(
 
 
 async def get_agent(agent_id: str, store=Depends(get_store)) -> AgentRecord:
-    agent = await store.get_agent(agent_id)
+    agent = await store.agents.get(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found.")
     return agent

@@ -46,15 +46,21 @@ SERVER = "http://tools"
 OTHER_SERVER = "http://other-tools"
 
 
+class FakeToolPolicies:
+    def __init__(self, policies):
+        self.rows = policies
+
+    async def get(self, server, name):
+        return self.rows.get((server, name))
+
+
 class PolicyStore:
     """Policies for tools on SERVER, keyed (server, name) like the real store."""
 
     def __init__(self, **policies):
-        self.policies = {(SERVER, name): ToolPolicyRecord(tool_name=name, server=SERVER, allowed_roles=roles)
-                         for name, roles in policies.items()}
-
-    async def get_tool_role_policy(self, server, name):
-        return self.policies.get((server, name))
+        self.tool_policies = FakeToolPolicies(
+            {(SERVER, name): ToolPolicyRecord(tool_name=name, server=SERVER, allowed_roles=roles)
+             for name, roles in policies.items()})
 
 
 @pytest.fixture

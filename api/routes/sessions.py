@@ -27,7 +27,7 @@ async def create_session(
     model = None
 
     if body.agent_id:
-        agent = await store.get_agent(body.agent_id)
+        agent = await store.agents.get(body.agent_id)
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found.")
         if not can_use_agent(agent.allowed_roles, auth.roles):
@@ -36,7 +36,7 @@ async def create_session(
         mcp_servers = agent.mcp_servers
         model = agent.model
 
-    session = await store.create_session(
+    session = await store.sessions.create(
         session_id=body.session_id,
         agent_id=body.agent_id,
         system_prompt=system_prompt,
@@ -51,7 +51,7 @@ async def create_session(
 
 @router.get("")
 async def list_sessions(store=Depends(get_store), auth: AuthContext = Depends(require_auth)):
-    sessions = await store.list_sessions(user_id=None if is_admin(auth) else auth.user_id)
+    sessions = await store.sessions.list(user_id=None if is_admin(auth) else auth.user_id)
     return [
         {
             "session_id": s.session_id,
@@ -90,7 +90,7 @@ async def _pending_approval(session: Session, store) -> dict | None:
     days, and its requester may withdraw it. A high-risk request is read from
     the store, so it is there after a restart too; a medium-risk confirmation
     lives only in the running session."""
-    approval = await store.get_pending_approval_for_session(session.session_id)
+    approval = await store.approvals.pending_for_session(session.session_id)
     if approval is not None:
         return {
             "request_id": approval.id,
@@ -117,4 +117,4 @@ async def _pending_approval(session: Session, store) -> dict | None:
 
 @router.delete("/{session_id}", status_code=204)
 async def delete_session(session: Session = Depends(_get_session), store=Depends(get_store)):
-    await store.delete_session(session.session_id)
+    await store.sessions.delete(session.session_id)

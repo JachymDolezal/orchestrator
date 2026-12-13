@@ -53,35 +53,28 @@ MCP_URLS = ["http://tools"]
 MANAGER = AuthContext(user_id="manager-1", roles=["manager"])
 
 
-class FakeStore:
-    """In-memory stand-in for what handle_tool and the approval routes use."""
-
+class FakeSessions:
     def __init__(self):
-        self.sessions: dict[str, Session] = {}
-        self.approvals: dict[str, ApprovalRecord] = {}
-        self.approval_timeout = 3600.0   # seconds until a new approval expires
+        self.rows: dict[str, Session] = {}
         self.messages: list = []
-        # The administrator's policy store: the approver of each high-risk tool.
-        self.policies: dict[str, ToolPolicyRecord] = {
-            "mark_invoice_paid": ToolPolicyRecord(
-                tool_name="mark_invoice_paid", allowed_roles=["user"], approver_role="manager"),
-        }
 
-    async def get_tool_role_policy(self, server, tool_name):
-        # Every tool here is served by MCP_URLS[0].
-        return self.policies.get(tool_name) if server == MCP_URLS[0] else None
+    async def get(self, session_id):
+        return self.rows.get(session_id)
 
     async def add_message(self, session_id, msg):
         self.messages.append(msg)
 
-    async def get_session(self, session_id):
-        return self.sessions.get(session_id)
 
-    async def create_approval(self, *, session_id, call_id, tool_name, tool_args, risk,
-                              approver_role, tool_metadata, user_id, roles, timeout_seconds=None,
-                              tool_server=""):
+class FakeApprovals:
+    def __init__(self):
+        self.rows: dict[str, ApprovalRecord] = {}
+        self.timeout = 3600.0   # seconds until a new approval expires
+
+    async def create(self, *, session_id, call_id, tool_name, tool_args, risk,
+                     approver_role, tool_metadata, user_id, roles, timeout_seconds=None,
+                     tool_server=""):
         # The tool's own timeout from its policy; None = the default, 0 = never.
-        timeout = self.approval_timeout if timeout_seconds is None else timeout_seconds
+        timeout = self.timeout if timeout_seconds is None else timeout_seconds
         approval = ApprovalRecord(
             id=str(uuid.uuid4()), session_id=session_id, call_id=call_id,
             tool_name=tool_name, tool_args=tool_args, risk=risk,
@@ -90,33 +83,57 @@ class FakeStore:
             tool_metadata=tool_metadata, tool_server=tool_server,
             expires_at=datetime.now(timezone.utc) + timedelta(seconds=timeout) if timeout else None,
         )
-        self.approvals[approval.id] = approval
+        self.rows[approval.id] = approval
         return approval
 
-    async def get_approval(self, approval_id):
-        return self.approvals.get(approval_id)
+    async def get(self, approval_id):
+        return self.rows.get(approval_id)
 
-    async def resolve_approval(self, approval_id, approved, decided_by, patched_args=None):
-        approval = self.approvals[approval_id]
+    async def resolve(self, approval_id, approved, decided_by, patched_args=None):
+        approval = self.rows[approval_id]
+        if approval.status != ApprovalStatus.pending:
+            return False
         approval.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
         approval.decided_by = decided_by
         approval.patched_args = patched_args
-        return approval
+        return True
 
-    async def expire_approval(self, approval_id):
-        approval = self.approvals[approval_id]
+    async def expire(self, approval_id):
+        approval = self.rows[approval_id]
         if approval.status != ApprovalStatus.pending:
             return False
         approval.status = ApprovalStatus.time_out
         return True
 
-    async def withdraw_approval(self, approval_id, withdrawn_by):
-        approval = self.approvals[approval_id]
+    async def withdraw(self, approval_id, withdrawn_by):
+        approval = self.rows[approval_id]
         if approval.status != ApprovalStatus.pending:
             return False
         approval.status = ApprovalStatus.withdrawn
         approval.decided_by = withdrawn_by
         return True
+
+
+class FakeToolPolicies:
+    def __init__(self):
+        # The administrator's policy store: the approver of each high-risk tool.
+        self.rows: dict[str, ToolPolicyRecord] = {
+            "mark_invoice_paid": ToolPolicyRecord(
+                tool_name="mark_invoice_paid", allowed_roles=["user"], approver_role="manager"),
+        }
+
+    async def get(self, server, tool_name):
+        # Every tool here is served by MCP_URLS[0].
+        return self.rows.get(tool_name) if server == MCP_URLS[0] else None
+
+
+class FakeStore:
+    """In-memory stand-in for what handle_tool and the approval routes use."""
+
+    def __init__(self):
+        self.sessions = FakeSessions()
+        self.approvals = FakeApprovals()
+        self.tool_policies = FakeToolPolicies()
 
 
 class FakeTools:
@@ -160,7 +177,7 @@ def session(store):
     session.user_id = "user-1"
     session.roles = ["user"]
     session.mcp_servers = list(MCP_URLS)
-    store.sessions[SESSION_ID] = session
+    store.sessions.rows[SESSION_ID] = session
     return session
 
 
@@ -181,13 +198,13 @@ async def start(session, store, risk, call=None):
         if session.state == waiting or task.done():
             break
         await asyncio.sleep(0)
-    assert not task.done(), f"engine did not wait for the approval: {store.messages[-1].content if store.messages else task.result()}"
+    assert not task.done(), f"engine did not wait for the approval: {store.sessions.messages[-1].content if store.sessions.messages else task.result()}"
     assert session.state == waiting
     return task
 
 
 def last_tool_result(store) -> str:
-    return store.messages[-1].content
+    return store.sessions.messages[-1].content
 
 
 def assert_settled(session):
@@ -278,7 +295,7 @@ def test_high_risk_waits_for_the_approver_and_runs_on_approve(session, store, mc
     async def scenario():
         task = await start(session, store, "high")
         assert mcp.calls == []
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         assert session.approval_record.request_id == approval_id
 
         # The engine's own task is running (it is suspended here): the live path
@@ -294,8 +311,8 @@ def test_high_risk_waits_for_the_approver_and_runs_on_approve(session, store, mc
     assert mcp.calls == [{"name": "mark_invoice_paid", "args": {"number": "2026-0103"},
                           "mcp_urls": MCP_URLS, "user_id": "user-1", "roles": ["user"],
                           "server": MCP_URLS[0]}]
-    assert store.approvals[approval_id].status == ApprovalStatus.approved
-    assert store.approvals[approval_id].decided_by == "manager-1"
+    assert store.approvals.rows[approval_id].status == ApprovalStatus.approved
+    assert store.approvals.rows[approval_id].decided_by == "manager-1"
     assert session.pending_approval_id is None
     assert_settled(session)
 
@@ -303,7 +320,7 @@ def test_high_risk_waits_for_the_approver_and_runs_on_approve(session, store, mc
 def test_high_risk_reject_does_not_run_the_tool(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         await respond(store, approval_id, approved=False)
         return await task
 
@@ -331,11 +348,11 @@ def test_high_risk_cannot_be_confirmed_by_the_session_user(session, store, mcp):
 
 def test_high_risk_approver_comes_from_the_policy_store(session, store, mcp):
     """The tool server declares approver_role "manager"; the administrator set "finance"."""
-    store.policies["mark_invoice_paid"].approver_role = "finance"
+    store.tool_policies.rows["mark_invoice_paid"].approver_role = "finance"
 
     async def scenario():
         task = await start(session, store, "high")
-        (approval,) = store.approvals.values()
+        (approval,) = store.approvals.rows.values()
         assert approval.approver_role == "finance"
         assert approval.tool_metadata["approver_role"] == "finance"
 
@@ -350,7 +367,7 @@ def test_high_risk_approver_comes_from_the_policy_store(session, store, mcp):
 
 def test_high_risk_without_an_approver_in_the_store_is_denied(session, store, mcp):
     """Even though the tool server declares one: only the administrator names approvers."""
-    del store.policies["mark_invoice_paid"]
+    del store.tool_policies.rows["mark_invoice_paid"]
 
     async def scenario():
         call = tool_call()
@@ -359,7 +376,7 @@ def test_high_risk_without_an_approver_in_the_store_is_denied(session, store, mc
     is_error = asyncio.run(scenario())
 
     assert is_error is True
-    assert store.approvals == {}
+    assert store.approvals.rows == {}
     assert mcp.calls == []
     assert "no" in last_tool_result(store).lower() and "approver" in last_tool_result(store)
     assert_settled(session)
@@ -383,7 +400,7 @@ def test_medium_risk_rechecks_permission_when_the_call_runs(session, store, mcp)
 def test_high_risk_rechecks_permission_when_the_call_runs(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         mcp.allowed = False
         await respond(store, approval_id, approved=True)
         return await task
@@ -399,8 +416,8 @@ def test_high_risk_rechecks_permission_when_the_call_runs(session, store, mcp):
 def test_high_risk_approver_changed_while_waiting_closes_the_request(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
-        store.policies["mark_invoice_paid"].approver_role = "finance"
+        (approval_id,) = store.approvals.rows
+        store.tool_policies.rows["mark_invoice_paid"].approver_role = "finance"
 
         r = await respond(store, approval_id, approved=True)
         assert r.status_code == 409
@@ -410,7 +427,7 @@ def test_high_risk_approver_changed_while_waiting_closes_the_request(session, st
 
     assert is_error is False          # closed as rejected, not a tool failure
     assert mcp.calls == []
-    assert store.approvals[approval_id].status == ApprovalStatus.rejected
+    assert store.approvals.rows[approval_id].status == ApprovalStatus.rejected
     assert "did not run" in last_tool_result(store)
     assert_settled(session)
 
@@ -418,7 +435,7 @@ def test_high_risk_approver_changed_while_waiting_closes_the_request(session, st
 def test_high_risk_edited_args_are_reported_to_the_model(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         await approvals_routes.respond_to_approval(
             approval_id,
             approvals_routes.RespondRequest(approved=True, decided_by=None,
@@ -436,7 +453,7 @@ def test_high_risk_edited_args_are_reported_to_the_model(session, store, mcp):
 # ── expiry: nobody deciding must not hold the session forever (T6) ───────────
 
 def test_high_risk_times_out_when_nobody_decides(session, store, mcp):
-    store.approval_timeout = 0.05
+    store.approvals.timeout = 0.05
 
     async def scenario():
         task = await start(session, store, "high")
@@ -444,7 +461,7 @@ def test_high_risk_times_out_when_nobody_decides(session, store, mcp):
 
     is_error = asyncio.run(scenario())
 
-    (approval,) = store.approvals.values()
+    (approval,) = store.approvals.rows.values()
     assert is_error is False
     assert mcp.calls == []
     assert approval.status == ApprovalStatus.time_out
@@ -455,7 +472,7 @@ def test_high_risk_times_out_when_nobody_decides(session, store, mcp):
 def test_respond_after_expiry_is_refused_and_ends_the_wait(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval,) = store.approvals.values()
+        (approval,) = store.approvals.rows.values()
         # Expired while the server was busy elsewhere: the engine's own timer
         # has not fired yet, the approver's late answer arrives first.
         approval.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
@@ -483,7 +500,7 @@ def withdraw(store, approval_id, auth=REQUESTER):
 
 
 def test_the_tools_policy_sets_how_long_its_request_waits(session, store, mcp):
-    store.policies["mark_invoice_paid"].approval_timeout = 0.05
+    store.tool_policies.rows["mark_invoice_paid"].approval_timeout = 0.05
 
     async def scenario():
         task = await start(session, store, "high")
@@ -491,17 +508,17 @@ def test_the_tools_policy_sets_how_long_its_request_waits(session, store, mcp):
 
     asyncio.run(scenario())
 
-    (approval,) = store.approvals.values()
+    (approval,) = store.approvals.rows.values()
     assert approval.status == ApprovalStatus.time_out
     assert mcp.calls == []
 
 
 def test_a_tool_whose_requests_never_expire_has_no_expiry(session, store, mcp):
-    store.policies["mark_invoice_paid"].approval_timeout = 0
+    store.tool_policies.rows["mark_invoice_paid"].approval_timeout = 0
 
     async def scenario():
         task = await start(session, store, "high")
-        (approval,) = store.approvals.values()
+        (approval,) = store.approvals.rows.values()
         assert approval.expires_at is None
         # Still waiting a moment later: nothing times it out.
         await asyncio.sleep(0.05)
@@ -516,7 +533,7 @@ def test_a_tool_whose_requests_never_expire_has_no_expiry(session, store, mcp):
 def test_the_requester_can_withdraw_and_the_tool_does_not_run(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         r = await withdraw(store, approval_id)
         assert r["decision"] == "withdrawn"
         return await asyncio.wait_for(task, 2), approval_id
@@ -525,8 +542,8 @@ def test_the_requester_can_withdraw_and_the_tool_does_not_run(session, store, mc
 
     assert is_error is False
     assert mcp.calls == []
-    assert store.approvals[approval_id].status == ApprovalStatus.withdrawn
-    assert store.approvals[approval_id].decided_by == "user-1"
+    assert store.approvals.rows[approval_id].status == ApprovalStatus.withdrawn
+    assert store.approvals.rows[approval_id].decided_by == "user-1"
     assert "withdrew" in last_tool_result(store)
     assert_settled(session)
 
@@ -534,13 +551,13 @@ def test_the_requester_can_withdraw_and_the_tool_does_not_run(session, store, mc
 def test_only_the_requester_can_withdraw(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         # Not even the approver: deciding is what /respond is for.
         for someone_else in (MANAGER, AuthContext(user_id="user-2", roles=["user"])):
             with pytest.raises(Exception) as exc:
                 await withdraw(store, approval_id, auth=someone_else)
             assert getattr(exc.value, "status_code", None) == 403
-        assert store.approvals[approval_id].status == ApprovalStatus.pending
+        assert store.approvals.rows[approval_id].status == ApprovalStatus.pending
         await respond(store, approval_id, approved=False)
         return await task
 
@@ -551,7 +568,7 @@ def test_only_the_requester_can_withdraw(session, store, mcp):
 def test_a_decided_request_cannot_be_withdrawn(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         await respond(store, approval_id, approved=True)
         await task
         with pytest.raises(Exception) as exc:
@@ -560,7 +577,7 @@ def test_a_decided_request_cannot_be_withdrawn(session, store, mcp):
         return approval_id
 
     approval_id = asyncio.run(scenario())
-    assert store.approvals[approval_id].status == ApprovalStatus.approved
+    assert store.approvals.rows[approval_id].status == ApprovalStatus.approved
     assert len(mcp.calls) == 1
 
 
@@ -588,7 +605,7 @@ def test_the_approver_reads_what_the_requester_saw_while_the_request_waits(sessi
 
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         body = await conversation(store, approval_id)
         await respond(store, approval_id, approved=False)
         await task
@@ -611,7 +628,7 @@ def test_the_approver_reads_what_the_requester_saw_while_the_request_waits(sessi
 def test_only_the_requests_approver_reads_its_conversation(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         with pytest.raises(Exception) as exc:
             await conversation(store, approval_id, auth=AuthContext(user_id="user-2", roles=["user"]))
         assert getattr(exc.value, "status_code", None) == 403
@@ -624,7 +641,7 @@ def test_only_the_requests_approver_reads_its_conversation(session, store, mcp):
 def test_after_the_decision_the_approver_no_longer_reads_it_but_the_requester_does(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
-        (approval_id,) = store.approvals
+        (approval_id,) = store.approvals.rows
         await respond(store, approval_id, approved=False)
         await task
         with pytest.raises(Exception) as exc:

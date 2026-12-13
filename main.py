@@ -81,8 +81,8 @@ signing_key()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if settings.DATABASE_URL:
-        from core.store import PostgresSessionStore
-        store = PostgresSessionStore(settings.DATABASE_URL, settings)
+        from core.store import Store
+        store = Store(settings.DATABASE_URL, settings)
         await store.init()
         print(f"[db] connected to postgres")
     else:

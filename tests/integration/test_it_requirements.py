@@ -253,10 +253,12 @@ def test_R7_respond_requires_a_valid_token(h):
 def test_R7_decided_by_comes_from_the_token(h):
     async def scenario(h):
         sid, approval_id = await escalate_payment(h)
+        assert (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()["decided_at"] is None
         await h.respond(approval_id, False, user="bob", sid=sid, decided_by="ceo")
 
         approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
         assert approval["decided_by"] == "bob"
+        assert approval["decided_at"] is not None
     h.run(scenario)
 
 
@@ -272,6 +274,7 @@ def test_R7_expired_approval_cannot_be_approved(h):
         assert h.tools.calls_to("pay_supplier") == []
         approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
         assert approval["status"] == "time_out"
+        assert approval["decided_at"] is not None
     h.run(scenario)
 
 
@@ -309,6 +312,7 @@ def test_T6_requester_withdraws_and_the_tool_does_not_run(h):
         assert h.tools.calls_to("pay_supplier") == []
         approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
         assert approval["status"] == "withdrawn" and approval["decided_by"] == "alice"
+        assert approval["decided_at"] is not None
         assert (await h.respond(approval_id, True, user="bob", sid=sid)).status_code == 409
         pending = (await h.api("GET", "/approvals/pending", user="bob")).json()
         assert approval_id not in [p["approval_id"] for p in pending]

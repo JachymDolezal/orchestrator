@@ -45,7 +45,7 @@ class Engine:
         """Entry point: append user message then run the LLM loop."""
         msg = ModelMessage(role=Role.user, content=user_message)
         session.messages.append(msg)
-        await store.add_message(session.session_id, msg)
+        await store.sessions.add_message(session.session_id, msg)
         await self._loop(session, store)
 
 
@@ -68,7 +68,7 @@ class Engine:
                 plan_id=session.plan.id,
             )))
 
-        await store.set_state(session.session_id, "cancelled")
+        await store.sessions.set_state(session.session_id, "cancelled")
         session.set_state(SessionState.cancelled)
         await session.emit(SessionCancelledEvent(data=SessionCancelledPayload()))
         await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
@@ -104,7 +104,7 @@ class Engine:
                             if stop:
                                 log.info("[%s] awaiting_input (ask_user)", sid)
                                 #TODO this is weird thing that can cause some issues we might we need to debug this
-                                await store.set_state(session.session_id, "awaiting_input")
+                                await store.sessions.set_state(session.session_id, "awaiting_input")
                                 return
                         else:
                             log.info("[%s] tool %s — dispatching", sid, tool_name)
@@ -142,10 +142,10 @@ class Engine:
                     if text_buffer:
                         final_msg = ModelMessage(role=Role.assistant, content=text_buffer)
                         session.messages.append(final_msg)
-                        await store.add_message(session.session_id, final_msg)
+                        await store.sessions.add_message(session.session_id, final_msg)
                     if session.plan:
                         session.plan.complete()
-                    await store.set_state(session.session_id, "completed")
+                    await store.sessions.set_state(session.session_id, "completed")
                     session.set_state(SessionState.completed)
                     await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                     return
@@ -153,7 +153,7 @@ class Engine:
             log.warning("[%s] max iterations (%d) reached", sid, self.settings.MAX_ITERATIONS)
             if session.plan:
                 session.plan.complete()
-            await store.set_state(session.session_id, "completed")
+            await store.sessions.set_state(session.session_id, "completed")
             session.set_state(SessionState.completed)
             await session.emit(SessionIterationLimitEvent(data=SessionIterationLimitPayload()))
             await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
@@ -163,7 +163,7 @@ class Engine:
         except Exception as e:
             log.exception("[%s] unhandled exception in loop: %s", sid, e)
             session.set_state(SessionState.error)
-            await store.set_state(session.session_id, "error")
+            await store.sessions.set_state(session.session_id, "error")
             await session.emit(ErrorEvent(data=ErrorPayload(message=str(e))))
         finally:
             session.approval_record_cancel()
@@ -187,14 +187,14 @@ class Engine:
             ),
         )
         session.messages.append(summary_request)
-        await store.add_message(session.session_id, summary_request)
+        await store.sessions.add_message(session.session_id, summary_request)
 
         # One final LLM generation — no tools so it must produce text
         text_buffer, _, _ = await self.llm.stream_llm(session, [])
         if text_buffer:
             summary_msg = ModelMessage(role=Role.assistant, content=text_buffer)
             session.messages.append(summary_msg)
-            await store.add_message(session.session_id, summary_msg)
+            await store.sessions.add_message(session.session_id, summary_msg)
 
         if session.plan:
             await session.emit(PlanFailedEvent(data=PlanFailedPayload(
@@ -202,7 +202,7 @@ class Engine:
                 message="Maximum failures reached.",
             )))
 
-        await store.set_state(session.session_id, "failed")
+        await store.sessions.set_state(session.session_id, "failed")
         session.set_state(SessionState.failed)
         # SessionCompletedEvent as the universal terminal signal for the SSE client
         await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Plan failed.")))

@@ -63,7 +63,7 @@ async def handle_tool(
         server = None
     # Decided now, not when the turn started: the stricter of the tool
     # server's declared tier and the administrator's (S4).
-    stored = await store.get_tool_role_policy(server, tool_name) if server else None
+    stored = await store.tool_policies.get(server, tool_name) if server else None
     risk = effective_risk(risk_map.get(tool_name), stored)
 
     assistant_msg = ModelMessage(
@@ -75,7 +75,7 @@ async def handle_tool(
         }],
     )
     session.messages.append(assistant_msg)
-    await store.add_message(session.session_id, assistant_msg)
+    await store.sessions.add_message(session.session_id, assistant_msg)
 
     sid = session.session_id
     log.info("[%s] tool=%s user=%s risk=%s args=%s", sid, tool_name, session.user_id, risk, json.dumps(tool_args)[:200])
@@ -290,7 +290,7 @@ async def _escalate(
     # taken from the tool server, which could otherwise name a role its own
     # operator holds. With no approver configured nobody could ever decide,
     # so the call is denied instead of waiting forever (T6).
-    stored = await store.get_tool_role_policy(server, tool_name)
+    stored = await store.tool_policies.get(server, tool_name)
     approver_role = stored.approver_role if stored is not None else ""
     if not approver_role:
         log.warning("[%s] tool=%s DENIED - high risk but no approver_role in the policy store",
@@ -301,7 +301,7 @@ async def _escalate(
     # policy, with the approver the administrator set.
     policy = {**policy, "approver_role": approver_role}
 
-    approval = await store.create_approval(
+    approval = await store.approvals.create(
         session_id=session.session_id,
         call_id=call_id,
         tool_name=tool_name,
@@ -352,7 +352,7 @@ async def _escalate(
         try:
             outcome: dict = await asyncio.wait_for(asyncio.shield(future), timeout)
         except asyncio.TimeoutError:
-            if await store.expire_approval(approval.id):
+            if await store.approvals.expire(approval.id):
                 outcome = expired_outcome()
                 audit_decision(approval, outcome["decision"], outcome["decided_by"], outcome["reason"])
             else:
@@ -468,4 +468,4 @@ async def _record_tool_result(
     )))
     msg = ModelMessage(role=Role.tool, content=result, tool_call_id=call_id)
     session.messages.append(msg)
-    await store.add_message(session.session_id, msg)
+    await store.sessions.add_message(session.session_id, msg)

@@ -79,7 +79,7 @@ def _audited(record: ToolPolicyRecord) -> dict:
 @router.get("")
 async def list_tool_policies(store=Depends(get_store), auth: AuthContext = Depends(require_auth)):
     _require_admin(auth)
-    records = await store.list_tool_role_policies()
+    records = await store.tool_policies.list()
     return [_response(r) for r in records]
 
 
@@ -91,7 +91,7 @@ async def get_tool_policy(
     auth: AuthContext = Depends(require_auth),
 ):
     _require_admin(auth)
-    record = await store.get_tool_role_policy(server, tool_name)
+    record = await store.tool_policies.get(server, tool_name)
     if record is None:
         raise HTTPException(
             status_code=404,
@@ -128,8 +128,8 @@ async def set_tool_policy(
             detail="This tool is high-risk — approver_role is required.",
         )
 
-    before = await store.get_tool_role_policy(server, tool_name)
-    after = await store.set_tool_role_policy(
+    before = await store.tool_policies.get(server, tool_name)
+    after = await store.tool_policies.set(
         server=server,
         tool_name=tool_name,
         allowed_roles=body.allowed_roles,
@@ -157,8 +157,8 @@ async def delete_tool_policy(
     auth: AuthContext = Depends(require_auth),
 ):
     _require_admin(auth)
-    before = await store.get_tool_role_policy(server, tool_name)
-    await store.delete_tool_role_policy(server, tool_name)
+    before = await store.tool_policies.get(server, tool_name)
+    await store.tool_policies.delete(server, tool_name)
     log.info(
         "tool_role_policy deleted tool=%s server=%s by=%s before=%s (now default-deny)",
         tool_name,
@@ -176,7 +176,7 @@ async def list_tools(store=Depends(get_store), auth: AuthContext = Depends(requi
     setting policies, and lists tools a user may not even see."""
     _require_admin(auth)
     await mcp_client.refresh_known_servers(store)
-    records = await store.list_tool_role_policies()
+    records = await store.tool_policies.list()
     policies = {(p.server, p.tool_name): p for p in records}
     # Policies set before they were per server: shown with the tool so an
     # admin can set them again, never applied.

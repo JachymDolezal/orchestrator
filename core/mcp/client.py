@@ -127,7 +127,7 @@ class MCPClient:
         """
         Refreshes the cache of all servers registered in the agents
         """
-        agents = await store.list_agents()
+        agents = await store.agents.list()
         for agent in agents:
             await self.list_tools(self._server_urls(agent.mcp_servers))
 
@@ -203,7 +203,7 @@ class MCPClient:
         """
         True if any of `roles` may call `tool_name` on `server`. Admins always
         pass. Anyone else needs the administrator's policy for that server's
-        tool (store.get_tool_role_policy) to list one of their roles, or "*"
+        tool (store.tool_policies.get) to list one of their roles, or "*"
         for any signed-in user. No entry means default-deny: a tool server
         cannot open its own tool (S4), nor inherit the policy of a same-named
         tool on another server.
@@ -215,7 +215,7 @@ class MCPClient:
         if self.declared_policy(server, tool_name) is None:
             return False
 
-        record = await store.get_tool_role_policy(server, tool_name)
+        record = await store.tool_policies.get(server, tool_name)
         if record is None:
             return False
         return ANY_ROLE in record.allowed_roles or bool(set(record.allowed_roles) & set(roles))

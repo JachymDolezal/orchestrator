@@ -166,9 +166,9 @@ class Harness:
         from api import deps
         from core.engine.loop import Engine
         from core.mcp.client import mcp_client
-        from core.store import PostgresSessionStore
+        from core.store import Store
 
-        self.store = PostgresSessionStore(self.env.database_url, get_settings())
+        self.store = Store(self.env.database_url, get_settings())
         await self.store.init()
         async with self.store._engine.begin() as conn:
             await conn.execute(text(
@@ -192,7 +192,7 @@ class Harness:
 
     async def __aexit__(self, *exc):
         from api import deps
-        for session in list(self.store._cache.values()):
+        for session in list(self.store.sessions._cache.values()):
             task = session.agent_task
             if task is not None and not task.done():
                 task.cancel()
@@ -300,7 +300,7 @@ class Harness:
     def session(self, sid: str):
         """The live Session object. The store evicts finished sessions from its
         cache, and reloads a new object on the next message, so keep the latest."""
-        live = self.store._cache.get(sid)
+        live = self.store.sessions._cache.get(sid)
         if live is not None:
             self._sessions[sid] = live
         return self._sessions[sid]
@@ -339,7 +339,7 @@ class Harness:
         """Simulate an orchestrator restart: live sessions, futures and the tool
         cache are gone; only Postgres survives."""
         from core.mcp.client import mcp_client
-        for session in list(self.store._cache.values()):
+        for session in list(self.store.sessions._cache.values()):
             task = session.agent_task
             if task is not None and not task.done():
                 task.cancel()
@@ -347,7 +347,7 @@ class Harness:
                     await task
                 except BaseException:
                     pass
-        self.store._cache.clear()
+        self.store.sessions._cache.clear()
         mcp_client._tools_cache.clear()
         mcp_client._policy_cache.clear()
 

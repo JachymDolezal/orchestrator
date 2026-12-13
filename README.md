@@ -316,7 +316,7 @@ orchestrator/
 │   └── approvals.py         — ApprovalRecord dataclass
 ├── core/
 │   ├── session.py           — Session runtime (pub/sub, state, event log)
-│   ├── store.py             — SessionStore protocol + PostgresSessionStore
+│   ├── store/               — Store facade + one repository per record type
 │   ├── engine/
 │   │   ├── loop.py          — main agentic loop (run / resume after restart)
 │   │   ├── llm.py           — LLM streaming via the OpenAI-compatible provider (core/providers)

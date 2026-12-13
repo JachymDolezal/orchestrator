@@ -26,6 +26,8 @@ class ApprovalRecord:
     user_id: Optional[str] = None
     roles: list = field(default_factory=list)
     decided_by: Optional[str] = None
+    # When it was closed: decided, withdrawn or expired. None while pending.
+    decided_at: Optional[datetime] = None
     patched_args: Optional[dict] = None
     expires_at: Optional[datetime] = None
     # The MCP server the tool is served from: its policy and the server the

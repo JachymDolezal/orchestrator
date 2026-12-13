@@ -76,7 +76,7 @@ async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depend
     if body.mcp_servers:
         _require_connector_admin(auth)
 
-    agent = await store.create_agent(
+    agent = await store.agents.create(
         name=body.name,
         system_prompt=body.system_prompt,
         mcp_servers=body.mcp_servers,
@@ -99,7 +99,7 @@ def _visible(agent: AgentRecord, auth: AuthContext) -> bool:
 
 @router.get("")
 async def list_agents(store=Depends(get_store), auth=Depends(require_auth)):
-    agents = await store.list_agents()
+    agents = await store.agents.list()
     return [_agent_response(a, auth) for a in agents if _visible(a, auth)]
 
 
@@ -121,7 +121,7 @@ async def update_agent(body: AgentUpdateRequest, auth=Depends(require_auth), age
     if set(updates) - {"mcp_servers"} or not updates:
         _require_author(auth)
 
-    updated = await store.update_agent(agent.id, **updates)
+    updated = await store.agents.update(agent.id, **updates)
     audit.info("agent updated id=%s by=%s fields=%s", agent.id, auth.user_id, sorted(updates))
     if "mcp_servers" in updates:
         audit.info("agent servers set id=%s by=%s mcp_servers=%s", agent.id, auth.user_id, updated.mcp_servers)
@@ -136,7 +136,7 @@ async def delete_agent(auth=Depends(require_auth), agent: AgentRecord = Depends(
     # messages and approval requests, as the audit trail (agent_id → NULL).
     _require_author(auth)
 
-    await store.delete_agent(agent.id)
+    await store.agents.delete(agent.id)
     audit.info("agent deleted id=%s by=%s", agent.id, auth.user_id)
 
 

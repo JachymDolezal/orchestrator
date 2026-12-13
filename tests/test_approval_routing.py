@@ -46,35 +46,52 @@ _TOKENS = {
 SESSION_ID = "session-1"
 
 
-class FakeStore:
-    """In-memory stand-in for the session + approval half of SessionStore."""
-
+class FakeSessions:
     def __init__(self):
-        self.sessions: dict[str, Session] = {}
-        self.approvals: dict[str, ApprovalRecord] = {}
+        self.rows: dict[str, Session] = {}
+
+    async def get(self, session_id):
+        return self.rows.get(session_id)
+
+
+class FakeApprovals:
+    def __init__(self):
+        self.rows: dict[str, ApprovalRecord] = {}
         self.resolved: list[str] = []
-        # The administrator's policy store: delete_record is approved by a manager.
-        self.policies = {"delete_record": ToolPolicyRecord(
-            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
 
-    async def get_tool_role_policy(self, server, tool_name):
-        return self.policies.get(tool_name)
+    async def get(self, approval_id):
+        return self.rows.get(approval_id)
 
-    async def get_session(self, session_id):
-        return self.sessions.get(session_id)
-
-    async def get_approval(self, approval_id):
-        return self.approvals.get(approval_id)
-
-    async def resolve_approval(self, approval_id, approved, decided_by, patched_args=None):
+    async def resolve(self, approval_id, approved, decided_by, patched_args=None):
         self.resolved.append(approval_id)
-        approval = self.approvals[approval_id]
+        approval = self.rows[approval_id]
+        if approval.status != ApprovalStatus.pending:
+            return False
         approval.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
         approval.decided_by = decided_by
-        return approval
+        return True
+
+
+class FakeToolPolicies:
+    def __init__(self):
+        # The administrator's policy store: delete_record is approved by a manager.
+        self.rows = {"delete_record": ToolPolicyRecord(
+            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
+
+    async def get(self, server, tool_name):
+        return self.rows.get(tool_name)
+
+
+class FakeStore:
+    """In-memory stand-in for the session + approval half of the Store."""
+
+    def __init__(self):
+        self.sessions = FakeSessions()
+        self.approvals = FakeApprovals()
+        self.tool_policies = FakeToolPolicies()
 
     def add_approval(self, approval_id, session_id=SESSION_ID):
-        self.approvals[approval_id] = ApprovalRecord(
+        self.approvals.rows[approval_id] = ApprovalRecord(
             id=approval_id, session_id=session_id, call_id=f"call-{approval_id}",
             tool_name="delete_record", tool_args={"record_id": "1"}, risk="high",
             approver_role="manager", status=ApprovalStatus.pending,
@@ -101,7 +118,7 @@ def session(store):
     session = Session(SESSION_ID)
     session.user_id = "user-1"
     session.roles = ["user"]
-    store.sessions[SESSION_ID] = session
+    store.sessions.rows[SESSION_ID] = session
     return session
 
 
@@ -153,7 +170,7 @@ def test_confirm_cannot_resolve_high_risk(client, session, store, loop):
 
     assert r.status_code == 400
     assert not future.done()
-    assert store.approvals["appr-1"].status == ApprovalStatus.pending
+    assert store.approvals.rows["appr-1"].status == ApprovalStatus.pending
 
 
 # ── /approvals/{id}/respond ──────────────────────────────────────────────────
@@ -180,7 +197,7 @@ def test_respond_with_stale_id_does_not_resolve_current(client, session, store, 
 
     assert r.status_code == 409
     assert not future.done()
-    assert store.resolved == []
+    assert store.approvals.resolved == []
     assert session.agent_task is None  # restart path must not relaunch the loop
 
 
@@ -192,4 +209,4 @@ def test_respond_cannot_resolve_medium_risk(client, session, store, loop):
 
     assert r.status_code == 409
     assert not future.done()
-    assert store.resolved == []
+    assert store.approvals.resolved == []

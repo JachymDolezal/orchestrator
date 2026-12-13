@@ -265,34 +265,51 @@ def test_same_tool_name_on_two_agents_routes_per_session(net):
 
 # ── Restart path of /approvals/{id}/respond ──────────────────────────────────
 
-class FakeStore:
+class FakeSessions:
     def __init__(self):
-        self.sessions: dict[str, Session] = {}
-        self.approvals: dict[str, ApprovalRecord] = {}
-        self.resolved: list[str] = []
+        self.rows: dict[str, Session] = {}
         self.messages: list = []
-        self.policies = {"delete_record": ToolPolicyRecord(
-            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
 
-    async def get_tool_role_policy(self, server, tool_name):
-        # delete_record's policy is for SERVER_B, where it is served.
-        return self.policies.get(tool_name) if server == SERVER_B else None
-
-    async def get_session(self, session_id):
-        return self.sessions.get(session_id)
-
-    async def get_approval(self, approval_id):
-        return self.approvals.get(approval_id)
-
-    async def resolve_approval(self, approval_id, approved, decided_by, patched_args=None):
-        self.resolved.append(approval_id)
-        approval = self.approvals[approval_id]
-        approval.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
-        approval.decided_by = decided_by
-        return approval
+    async def get(self, session_id):
+        return self.rows.get(session_id)
 
     async def add_message(self, session_id, message):
         self.messages.append(message)
+
+
+class FakeApprovals:
+    def __init__(self):
+        self.rows: dict[str, ApprovalRecord] = {}
+        self.resolved: list[str] = []
+
+    async def get(self, approval_id):
+        return self.rows.get(approval_id)
+
+    async def resolve(self, approval_id, approved, decided_by, patched_args=None):
+        self.resolved.append(approval_id)
+        approval = self.rows[approval_id]
+        if approval.status != ApprovalStatus.pending:
+            return False
+        approval.status = ApprovalStatus.approved if approved else ApprovalStatus.rejected
+        approval.decided_by = decided_by
+        return True
+
+
+class FakeToolPolicies:
+    def __init__(self):
+        self.rows = {"delete_record": ToolPolicyRecord(
+            tool_name="delete_record", allowed_roles=["user"], approver_role="manager")}
+
+    async def get(self, server, tool_name):
+        # delete_record's policy is for SERVER_B, where it is served.
+        return self.rows.get(tool_name) if server == SERVER_B else None
+
+
+class FakeStore:
+    def __init__(self):
+        self.sessions = FakeSessions()
+        self.approvals = FakeApprovals()
+        self.tool_policies = FakeToolPolicies()
 
 
 class FakeEngine:
@@ -306,7 +323,7 @@ class FakeEngine:
 @pytest.fixture
 def store():
     store = FakeStore()
-    store.approvals["appr-1"] = ApprovalRecord(
+    store.approvals.rows["appr-1"] = ApprovalRecord(
         id="appr-1", session_id=SESSION_ID, call_id="call-1",
         tool_name="delete_record", tool_args={"record_id": "1"}, risk="high",
         approver_role="manager", status=ApprovalStatus.pending,
@@ -345,14 +362,14 @@ def test_restart_path_calls_tool_on_session_server(api, net, store, engine):
     """No live approval record = the server restarted, so the cache is cold.
     The tool lives on the session's second server."""
     net.servers = {SERVER_A: ["list_records"], SERVER_B: ["delete_record"]}
-    store.sessions[SESSION_ID] = make_session([SERVER_A, SERVER_B])
+    store.sessions.rows[SESSION_ID] = make_session([SERVER_A, SERVER_B])
 
     r = api.post("/approvals/appr-1/respond", json={"approved": True, "decided_by": None}, headers=MANAGER)
 
     assert r.status_code == 200
     assert net.connections == [(f"{SERVER_B}/mcp", {identity.IDENTITY_HEADER: "user-1"})]  # requester, not manager-1
     assert net.calls == [("delete_record", {"record_id": "1"})]
-    assert store.messages[-1].content == "ok:delete_record"
+    assert store.sessions.messages[-1].content == "ok:delete_record"
     assert engine.resumed == [SESSION_ID]
 
 
@@ -360,14 +377,38 @@ def test_restart_path_busy_session_conflicts(api, net, store, engine):
     net.servers = {SERVER_B: ["delete_record"]}
     session = make_session([SERVER_B])
     session.agent_task = type("Running", (), {"done": lambda self: False})()
-    store.sessions[SESSION_ID] = session
+    store.sessions.rows[SESSION_ID] = session
 
     r = api.post("/approvals/appr-1/respond", json={"approved": True, "decided_by": None}, headers=MANAGER)
 
     assert r.status_code == 409
-    assert store.resolved == []
-    assert store.messages == []
+    assert store.approvals.resolved == []
+    assert store.sessions.messages == []
     assert net.calls == []
+    assert engine.resumed == []
+
+
+def test_restart_path_request_withdrawn_mid_decision_does_not_run(api, net, store, engine, monkeypatch):
+    """The requester withdraws while the approver's /respond is between its
+    status check and its write. The withdrawal wins: the approver gets 409,
+    and the tool does not run on the approver's late decision."""
+    net.servers = {SERVER_B: ["delete_record"]}
+    store.sessions.rows[SESSION_ID] = make_session([SERVER_B])
+    read_policy = store.tool_policies.get
+
+    async def policy_read_during_a_withdrawal(server, tool_name):
+        # /respond awaits this after it saw the request pending.
+        store.approvals.rows["appr-1"].status = ApprovalStatus.withdrawn
+        return await read_policy(server, tool_name)
+
+    monkeypatch.setattr(store.tool_policies, "get", policy_read_during_a_withdrawal)
+
+    r = api.post("/approvals/appr-1/respond", json={"approved": True, "decided_by": None}, headers=MANAGER)
+
+    assert r.status_code == 409
+    assert store.approvals.rows["appr-1"].status == ApprovalStatus.withdrawn
+    assert net.calls == []
+    assert store.sessions.messages == []
     assert engine.resumed == []
 
 
@@ -375,8 +416,8 @@ def test_restart_path_runs_on_the_server_the_request_recorded(api, net, store, e
     """A request records its tool's server, and the approved call runs there
     even when the session's first server offers a tool of the same name."""
     net.servers = {SERVER_A: ["delete_record"], SERVER_B: ["delete_record"]}
-    store.sessions[SESSION_ID] = make_session([SERVER_A, SERVER_B])
-    store.approvals["appr-1"].tool_server = SERVER_B
+    store.sessions.rows[SESSION_ID] = make_session([SERVER_A, SERVER_B])
+    store.approvals.rows["appr-1"].tool_server = SERVER_B
 
     r = api.post("/approvals/appr-1/respond", json={"approved": True, "decided_by": None}, headers=MANAGER)
 

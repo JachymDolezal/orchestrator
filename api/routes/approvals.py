@@ -47,7 +47,7 @@ async def list_pending(role: Optional[str] = None, store=Depends(get_store), aut
     else:
         roles = list(dict.fromkeys(auth.roles))
 
-    approvals = [a for r in roles for a in await store.list_pending_approvals(r)]
+    approvals = [a for r in roles for a in await store.approvals.list_pending(r)]
     approvals.sort(key=lambda a: a.created_at)
     return [
         {
@@ -68,7 +68,7 @@ async def list_pending(role: Optional[str] = None, store=Depends(get_store), aut
 
 @router.get("/{approval_id}")
 async def get_approval(approval_id: str, store=Depends(get_store), auth=Depends(require_auth)):
-    approval = await store.get_approval(approval_id)
+    approval = await store.approvals.get(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
     if not (owns_or_admin(approval.user_id, auth) or approval.approver_role in auth.roles):
@@ -82,6 +82,7 @@ async def get_approval(approval_id: str, store=Depends(get_store), auth=Depends(
         "approver_role": approval.approver_role,
         "status": approval.status,
         "decided_by": approval.decided_by,
+        "decided_at": approval.decided_at,
         "created_at": approval.created_at,
         "expires_at": approval.expires_at,
     }
@@ -97,7 +98,7 @@ async def get_approval_conversation(approval_id: str, store=Depends(get_store), 
     agent's answers and the tool calls the agent made, with their arguments and
     results (the chat shows those too), never the system prompt. Every read is
     audited."""
-    approval = await store.get_approval(approval_id)
+    approval = await store.approvals.get(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
     if not owns_or_admin(approval.user_id, auth):
@@ -108,7 +109,7 @@ async def get_approval_conversation(approval_id: str, store=Depends(get_store), 
                 f"Approval already {approval.status}; its conversation was readable "
                 "only while it waited."))
 
-    session = await store.get_session(approval.session_id)
+    session = await store.sessions.get(approval.session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
 
@@ -179,7 +180,7 @@ async def respond_to_approval(
     auth=Depends(require_auth),
     engine=Depends(get_engine),
 ):
-    approval = await store.get_approval(approval_id)
+    approval = await store.approvals.get(approval_id)
 
 
 
@@ -194,7 +195,7 @@ async def respond_to_approval(
     if not approval.approver_role in auth.roles:
         raise HTTPException(status_code=403, detail="User is not the approver.")
 
-    session = await store.get_session(approval.session_id)
+    session = await store.sessions.get(approval.session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
 
@@ -212,7 +213,7 @@ async def respond_to_approval(
     # and the waiting call ends, live or after a restart (T6). The engine's
     # own timeout normally gets here first; this covers a restart in between.
     if approval.expires_at is not None and approval.expires_at <= datetime.now(timezone.utc):
-        if await store.expire_approval(approval_id):
+        if await store.approvals.expire(approval_id):
             outcome = expired_outcome()
             audit_decision(approval, outcome["decision"], outcome["decided_by"],
                            f"{auth.user_id} answered after expiry")
@@ -225,18 +226,20 @@ async def respond_to_approval(
     # The administrator may have changed or removed the tool's approver while
     # the request waited. A decision under the old configuration can then only
     # close the request: it is recorded as rejected and the tool does not run.
-    current = await store.get_tool_role_policy(await _approved_server(approval, session), approval.tool_name)
+    current = await store.tool_policies.get(await _approved_server(approval, session), approval.tool_name)
     approver_changed = current is None or current.approver_role != approval.approver_role
     approved = body.approved and not approver_changed
 
     decided_by=auth.user_id
-    # Persist the decision
-    _resolved = await store.resolve_approval(
+    if not await store.approvals.resolve(
         approval_id=approval_id,
         approved=approved,
         decided_by=decided_by,
         patched_args=body.patched_args,
-    )
+    ):
+        current = await store.approvals.get(approval_id)
+        status = current.status if current is not None else "closed"
+        raise HTTPException(status_code=409, detail=f"Approval already {status}.")
 
     outcome = {
         "decision": "approved" if approved else "rejected",
@@ -287,7 +290,7 @@ async def withdraw_approval(
     never lets a requester decide their own request in the other direction.
     It is what ends a request that would otherwise wait for an approver who
     never comes, which matters most for a tool whose requests never expire."""
-    approval = await store.get_approval(approval_id)
+    approval = await store.approvals.get(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
     if approval.user_id is None or auth.user_id != approval.user_id:
@@ -295,7 +298,7 @@ async def withdraw_approval(
     if approval.status != "pending":
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status}.")
 
-    session = await store.get_session(approval.session_id)
+    session = await store.sessions.get(approval.session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found.")
     record = session.approval_record
@@ -306,8 +309,8 @@ async def withdraw_approval(
 
     # The same row an approver's decision or the expiry would close: whoever
     # gets there first wins, and the others see 409.
-    if not await store.withdraw_approval(approval_id, auth.user_id):
-        current = await store.get_approval(approval_id)
+    if not await store.approvals.withdraw(approval_id, auth.user_id):
+        current = await store.approvals.get(approval_id)
         status = current.status if current is not None else "closed"
         raise HTTPException(status_code=409, detail=f"Approval already {status}.")
 
@@ -325,6 +328,6 @@ async def _resume_with(session, approval, tool_result: str, store, engine) -> No
     goes straight into the history and the loop is relaunched."""
     msg = ModelMessage(role=Role.tool, content=tool_result, tool_call_id=approval.call_id)
     session.messages.append(msg)
-    await store.add_message(session.session_id, msg)
+    await store.sessions.add_message(session.session_id, msg)
     session.set_state(SessionState.active)
     session.agent_task = asyncio.create_task(engine.resume(session, store))

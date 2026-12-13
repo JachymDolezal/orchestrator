@@ -57,7 +57,7 @@ class FakeLLM:
         return self.script.pop(0)
 
 
-class FakeStore:
+class FakeSessions:
     def __init__(self):
         self.states: list[str] = []
 
@@ -66,6 +66,11 @@ class FakeStore:
 
     async def set_state(self, session_id, state):
         self.states.append(state)
+
+
+class FakeStore:
+    def __init__(self):
+        self.sessions = FakeSessions()
 
 
 @pytest.fixture
@@ -120,7 +125,7 @@ def test_consecutive_failures_exhaust_budget(engine, tool_outcomes):
 
     assert len(calls) == BUDGET
     assert engine.llm.summary_requests == 1
-    assert store.states[-1] == "failed"
+    assert store.sessions.states[-1] == "failed"
     assert session.state == "failed"
 
 
@@ -133,7 +138,7 @@ def test_success_resets_budget(engine, tool_outcomes):
     run_turn(engine, session, store, [tool_turn()] * 5 + [TEXT_TURN])
 
     assert engine.llm.summary_requests == 0
-    assert store.states[-1] == "completed"
+    assert store.sessions.states[-1] == "completed"
     assert session.failure_budget == BUDGET - 2
 
 
@@ -147,7 +152,7 @@ def test_meta_tool_does_not_reset_budget(engine, tool_outcomes):
 
     assert calls == ["do_thing"] * BUDGET
     assert engine.llm.summary_requests == 1
-    assert store.states[-1] == "failed"
+    assert store.sessions.states[-1] == "failed"
 
 
 def test_budget_exhausts_within_one_llm_response(engine, tool_outcomes):
@@ -160,7 +165,7 @@ def test_budget_exhausts_within_one_llm_response(engine, tool_outcomes):
 
     # remaining calls in the same response are not executed once the budget is gone
     assert len(calls) == BUDGET
-    assert store.states[-1] == "failed"
+    assert store.sessions.states[-1] == "failed"
 
 
 def test_budget_carries_across_turns(engine, tool_outcomes):
@@ -170,9 +175,9 @@ def test_budget_carries_across_turns(engine, tool_outcomes):
     session, store = new_session(), FakeStore()
 
     run_turn(engine, session, store, [tool_turn()] * (BUDGET - 1) + [TEXT_TURN])
-    assert store.states[-1] == "completed"
+    assert store.sessions.states[-1] == "completed"
     assert session.failure_budget == 1
 
     run_turn(engine, session, store, [tool_turn()])
     assert engine.llm.summary_requests == 1
-    assert store.states[-1] == "failed"
+    assert store.sessions.states[-1] == "failed"
