@@ -329,7 +329,7 @@ Parse `data` as JSON. Handle each event type:
 | `session.completed` | `message` | End streaming, re-enable input |
 | `session.cancelled` | — | Re-enable input |
 | `session.awaiting_input` | `question` | Re-enable input (agent is waiting for user reply) |
-| `session.context_limit` | `message` | Conversation hit iteration limit — show context management prompt (see below), disable input until user chooses an action |
+| `session.iteration_limit` | `message` | Conversation hit iteration limit — show iteration limit prompt (see below), disable input until user chooses an action |
 | `error` | `message` | Show error in message list, re-enable input |
 
 ### Key design rule — approvals are inline, not modal
@@ -342,9 +342,9 @@ POST to `/confirm` and update the card in place to show the outcome. Streaming t
 For `risk: "high"` the card shows "Waiting for external approval…" with no buttons
 (the decision comes via webhook from an external system).
 
-### Session management — context limit
+### Session management — iteration limit
 
-When `session.context_limit` arrives, the session has hit `MAX_ITERATIONS` and the engine
+When `session.iteration_limit` arrives, the session has hit `MAX_ITERATIONS` and the engine
 will not process any further messages in that session. Disable the input and show a prompt
 **above the text field** (not a modal, not a toast) with two choices:
 
@@ -355,7 +355,7 @@ will not process any further messages in that session. Disable the input and sho
 4. Create a new session via `POST /sessions`.
 5. Send a hidden bootstrap message:
    ```
-   You are resuming a conversation that hit its context limit.
+   You are resuming a conversation that hit its iteration limit.
    Below is the conversation history from the previous session:
 
    <history>
@@ -384,13 +384,13 @@ const handleSummarize = useCallback(async () => {
   if (history.length > 5000) history = '[Earlier messages omitted]\n\n' + history.slice(-5000)
 
   const ctxMsg =
-    `You are resuming a conversation that hit its context limit. ` +
+    `You are resuming a conversation that hit its iteration limit. ` +
     `Below is the conversation history:\n\n${history}\n\n` +
     `Briefly acknowledge you have this context and are ready to continue.`
 
   // Reset state, create new session, send bootstrap, stream response
   sessionStorage.removeItem('orchestrator-session-id')
-  setContextLimitReached(false)
+  setIterationLimitReached(false)
   setItems([])
   setBusy(true)
 

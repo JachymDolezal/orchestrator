@@ -117,6 +117,27 @@ because `EventSource` cannot send the `Authorization` header.
 
 ---
 
+### 5. `AgentPicker` (optional, package 0.3.0+)
+
+For a page that lets the user choose between several agents. It renders the
+agents it is given (`{agent_id, name, description?}`) and fetches nothing: the
+app decides which agents a page offers. `GET /agents` already holds only the
+agents the caller may start a session with, so a list built from it never
+offers one that would refuse the user.
+
+```tsx
+<AgentPicker agents={agents} value={agentId} onChange={setAgentId} />
+<Chat key={agentId} agentId={agentId} />   // remount per agent
+```
+
+A conversation belongs to one agent: remount the chat on a switch. The hook
+keeps each agent's session under its own sessionStorage key
+(`orchestrator-session-id:<agentId>`), so switching back restores it. While
+`agentId` is `''` (still being looked up) the hook sends nothing and creates
+no session (`agentPending`).
+
+---
+
 ## Planned: `@bitswan/orchestrator-ui` package
 
 The goal is to extract the above into a standalone npm package so integrations
