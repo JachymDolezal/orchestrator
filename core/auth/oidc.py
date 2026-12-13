@@ -2,8 +2,8 @@
 
 The orchestrator never performs a login flow — that's the frontend's job as
 the OAuth client. This module only proves one thing about an incoming bearer
-token: was it signed by one of the accepted issuers, for this audience (when
-OIDC_AUDIENCE is set), and is it still valid. Nothing here is provider-specific;
+token: was it signed by one of the accepted issuers, for this API's audience
+(OIDC_AUDIENCE, required), and is it still valid. Nothing here is provider-specific;
 it only relies on standard OIDC discovery + JWKS, so swapping providers is a
 config change, not a rewrite.
 
@@ -94,17 +94,18 @@ def _verify_sync(token: str, jwks_client: PyJWKClient, issuer: str) -> dict:
     """The actual crypto + claim checks. Synchronous (PyJWT/PyJWKClient are
     sync libraries) — run via asyncio.to_thread so a JWKS cache-miss fetch
     doesn't block the event loop."""
+    if not settings.OIDC_AUDIENCE:
+        # main.py refuses to start without it; this keeps the check from
+        # ever being skipped if that changes.
+        raise jwt.InvalidAudienceError("OIDC_AUDIENCE is not configured")
     signing_key = jwks_client.get_signing_key_from_jwt(token)
-    audience = settings.OIDC_AUDIENCE or None
     return jwt.decode(
         token,
         key=signing_key.key,
         algorithms=_ALGORITHMS,
-        audience=audience,
+        audience=settings.OIDC_AUDIENCE,
         issuer=issuer,
-        # PyJWT rejects a token that carries `aud` when no audience is given,
-        # so skipping the check has to be explicit.
-        options={"verify_aud": audience is not None},
+        options={"require": ["exp", "iss", "aud"]},
     )
 
 
@@ -117,10 +118,8 @@ async def verify_token(token: str) -> dict:
     token was actually issued for this API, not just by the same issuer for
     some other app.
 
-    With OIDC_AUDIENCE empty the `aud` check is skipped: any valid token from
-    the issuers is accepted, whichever client it was issued to. That is for
-    deployments where the issuer can't mint tokens for this API; they must
-    narrow access some other way (e.g. through roles).
+    OIDC_AUDIENCE is required: without it every token is refused, so a token
+    the same issuer minted for another client never passes.
 
     Raises AuthError on any failure.
     """

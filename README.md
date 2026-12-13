@@ -142,8 +142,8 @@ No auth required (npm install runs at build time, not in a browser session).
 ### Agents
 ```
 POST   /agents                     — create an agent (admin, agent-author)
-GET    /agents                     — list agents (any signed-in user; system prompt only for authors)
-GET    /agents/{agent_id}          — one agent
+GET    /agents                     — the agents the caller may start a session with (admins, agent-author, connector-admin: all); system prompt only for authors
+GET    /agents/{agent_id}          — one agent (404 when the caller may not see it)
 PUT    /agents/{agent_id}          — change it (see below for who may change what)
 DELETE /agents/{agent_id}          — delete it (admin, agent-author)
 POST   /agents/tools/reload        — drop cached tool lists (admin, agent-author)
@@ -277,7 +277,7 @@ Supported policy fields:
 | `LLM_BASE_URL` | `""` | LLM proxy URL (OpenAI-compatible); empty = use provider directly |
 | `OIDC_ISSUER_URL` | `""` | Issuer URL (e.g. a Keycloak realm); required unless `AUTH_DISABLED=true` or `OIDC_ISSUER_URLS` is set |
 | `OIDC_ISSUER_URLS` | `""` | Several accepted issuers, comma-separated; takes precedence over `OIDC_ISSUER_URL`. Each token is checked against the key set of the issuer it names |
-| `OIDC_AUDIENCE` | `""` | Required `aud` value in access tokens, e.g. `orchestrator-api` |
+| `OIDC_AUDIENCE` | — | **Required** unless `AUTH_DISABLED=true`: the `aud` value access tokens must carry, e.g. `orchestrator-api`. The orchestrator refuses to start without it |
 | `AUTH_PROVIDER` | `keycloak` | Selects the role mapper: `keycloak` reads `realm_access.roles`; `groups` reads the standard `groups` claim, each group a role |
 | `ADMIN_GROUP` | `""` | With `AUTH_PROVIDER=groups`: the group whose members are orchestrator admins. Groups named `admin`, `agent-author` or `connector-admin` never grant those roles |
 | `MCP_IDENTITY_PRIVATE_KEY` | *(required)* | EC P-256 private key (PEM) that signs the `X-Orchestrator-Identity` header sent to MCP servers (ES256, `aud` = the server's URL). Its public key is served at `GET /identity/jwks.json`. Generate with `openssl ecparam -name prime256v1 -genkey -noout \| openssl pkcs8 -topk8 -nocrypt` |

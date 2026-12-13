@@ -27,6 +27,7 @@ import jwt
 from core.session import SessionState
 
 ISSUER = "https://issuer.integration.test"
+AUDIENCE = "orchestrator-api"
 
 # The orchestrator's identity signing key (ES256). Tool servers get only the
 # public half, as a real connector does from GET /identity/jwks.json.
@@ -110,7 +111,7 @@ class IdentityProvider:
     def token(self, user: str, roles: list[str] | None = None, *, ttl: int = 600,
               issuer: str = ISSUER, key=None) -> str:
         now = int(time.time())
-        claims = {"sub": user, "iss": issuer, "iat": now, "exp": now + ttl,
+        claims = {"sub": user, "iss": issuer, "aud": AUDIENCE, "iat": now, "exp": now + ttl,
                   "realm_access": {"roles": USERS.get(user, []) if roles is None else roles}}
         return jwt.encode(claims, key or self.private_key, algorithm="RS256")
 
@@ -220,7 +221,7 @@ class Harness:
         r = await self.api("POST", "/agents", user="carol", json={
             "name": "test-agent", "system_prompt": "You are a test agent.",
             "mcp_servers": servers if servers is not None else [self.tools.url],
-            "allowed_roles": allowed_roles or []})
+            "allowed_roles": allowed_roles if allowed_roles is not None else ["*"]})
         assert r.status_code == 201, r.text
         await self._admin_baseline()
         return r.json()["agent_id"]

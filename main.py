@@ -54,10 +54,10 @@ if settings.AUTH_DISABLED:
 if not settings.AUTH_DISABLED:
     log.info("accepting tokens from: %s (roles: %s)", ", ".join(accepted_issuers()), settings.AUTH_PROVIDER)
     if not settings.OIDC_AUDIENCE:
-        log.warning(
-            "OIDC_AUDIENCE is not set — any valid token from %s is accepted, "
-            "whichever client it was issued to.",
-            ", ".join(accepted_issuers()),
+        raise RuntimeError(
+            "OIDC_AUDIENCE is not set — tokens the same provider issued for "
+            "other clients would be accepted. Set it to the audience the "
+            "provider puts in tokens for this API."
         )
     if settings.AUTH_PROVIDER == "groups" and not settings.ADMIN_GROUP:
         log.warning("ADMIN_GROUP is not set — no signed-in person is an orchestrator admin.")

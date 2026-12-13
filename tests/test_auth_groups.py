@@ -5,7 +5,7 @@ Spec under test:
     and is verified against the key set of the issuer it names
   - a token naming one accepted issuer but signed with another's key is rejected
   - an unaccepted issuer is rejected before any key set is fetched
-  - with OIDC_AUDIENCE set, a token for another audience is rejected
+  - a token for another audience, or without one, is rejected; OIDC_AUDIENCE is required
   - AUTH_PROVIDER=groups: roles are the `groups` entries; only ADMIN_GROUP
     grants admin, and a group named like an orchestrator role grants nothing
 
@@ -38,8 +38,10 @@ class Issuer:
 
     def token(self, *, iss=None, aud="bitswan-apps", groups=("finance",), key=None):
         now = int(time.time())
-        claims = {"iss": iss or self.url, "sub": "alice@example.test", "aud": aud,
+        claims = {"iss": iss or self.url, "sub": "alice@example.test",
                   "iat": now, "exp": now + 600, "groups": list(groups)}
+        if aud is not None:
+            claims["aud"] = aud
         return jwt.encode(claims, key or self.private_key, algorithm="RS256")
 
 
@@ -95,10 +97,23 @@ def test_single_issuer_setting_still_works(monkeypatch):
     primary = Issuer(PRIMARY)
     monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", "")
     monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", PRIMARY)
-    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "")
+    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "bitswan-apps")
     monkeypatch.setattr(oidc, "_jwks_clients", {PRIMARY: FakeJWKS(primary)})
     assert oidc.accepted_issuers() == [PRIMARY]
     assert verify(primary.token())["sub"] == "alice@example.test"
+
+
+def test_a_token_without_audience_is_rejected(issuers):
+    primary, _ = issuers
+    with pytest.raises(oidc.AuthError):
+        verify(primary.token(aud=None))
+
+
+def test_without_a_configured_audience_every_token_is_rejected(issuers, monkeypatch):
+    primary, _ = issuers
+    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "")
+    with pytest.raises(oidc.AuthError):
+        verify(primary.token())
 
 
 # ── AUTH_PROVIDER=groups ─────────────────────────────────────────────────────

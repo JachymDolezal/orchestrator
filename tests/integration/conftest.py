@@ -20,7 +20,7 @@ import pytest
 os.environ.setdefault("LLM_API_KEY", "test")
 
 from it_harness import (  # noqa: E402
-    IDENTITY_PRIVATE_KEY_PEM, IDENTITY_PUBLIC_KEY, ISSUER, WEBHOOK_SECRET, Environment, FakeJWKS, IdentityProvider, WebhookReceiver,
+    AUDIENCE, IDENTITY_PRIVATE_KEY_PEM, IDENTITY_PUBLIC_KEY, ISSUER, WEBHOOK_SECRET, Environment, FakeJWKS, IdentityProvider, WebhookReceiver,
 )
 from it_tool_server import ToolServer  # noqa: E402
 
@@ -59,7 +59,7 @@ def _free_port() -> int:
 SETTINGS = {
     "LLM_API_KEY": "test",
     "OIDC_ISSUER_URL": ISSUER,
-    "OIDC_AUDIENCE": "",
+    "OIDC_AUDIENCE": AUDIENCE,
     "AUTH_DISABLED": False,
     "AUTH_PROVIDER": "keycloak",
     "MCP_IDENTITY_PRIVATE_KEY": IDENTITY_PRIVATE_KEY_PEM,
