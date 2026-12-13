@@ -40,6 +40,7 @@ class SessionSummary:
     preview: str = ""
     updated_at: datetime | None = None
     user_id: str | None = None
+    agent_id: str | None = None
 
 
 # ── Protocol ──────────────────────────────────────────────────────────────────
@@ -262,6 +263,7 @@ class PostgresSessionStore:
                 },
             )
         session = Session(sid)
+        session.agent_id = agent_id
         session.system_prompt = system_prompt
         session.mcp_servers = mcp_servers or []
         session.model = model
@@ -279,7 +281,7 @@ class PostgresSessionStore:
         # Otherwise load from DB (e.g. after restart)
         async with self._engine.connect() as conn:
             row = await conn.execute(
-                text("SELECT id, state, system_prompt, mcp_servers, model, metadata, user_id, roles FROM sessions WHERE id = :id"),
+                text("SELECT id, state, agent_id, system_prompt, mcp_servers, model, metadata, user_id, roles FROM sessions WHERE id = :id"),
                 {"id": session_id},
             )
             record = row.mappings().first()
@@ -289,6 +291,7 @@ class PostgresSessionStore:
 
         session = Session(session_id)
         session.state = record["state"]
+        session.agent_id = record["agent_id"]
         session.system_prompt = record["system_prompt"] or ""
         mcp = record["mcp_servers"]
         session.mcp_servers = mcp if isinstance(mcp, list) else json.loads(mcp or "[]")
@@ -307,7 +310,7 @@ class PostgresSessionStore:
         async with self._engine.connect() as conn:
             rows = await conn.execute(
                 text(f"""
-                    SELECT s.id, s.state, s.created_at, s.updated_at, s.user_id,
+                    SELECT s.id, s.state, s.created_at, s.updated_at, s.user_id, s.agent_id,
                            COUNT(m.id) AS message_count,
                            (
                                SELECT content FROM messages
@@ -332,6 +335,7 @@ class PostgresSessionStore:
                 message_count=r["message_count"],
                 preview=r["preview"] or "",
                 user_id=r["user_id"],
+                agent_id=r["agent_id"],
             )
             for r in rows.mappings()
         ]

@@ -33,6 +33,7 @@ class Session:
 
         self.user_id: str | None = None
         self.roles: list[str] = []
+        self.agent_id: str | None = None
 
         self.system_prompt: str = ""
         self.mcp_servers: list[str] = []

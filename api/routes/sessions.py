@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_session as _get_session, get_store, is_admin, require_auth
+from core.auth.roles import can_use_agent
 from core.session import Session
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
@@ -29,7 +30,7 @@ async def create_session(
         agent = await store.get_agent(body.agent_id)
         if agent is None:
             raise HTTPException(status_code=404, detail="Agent not found.")
-        if agent.allowed_roles and not is_admin(auth) and not (set(agent.allowed_roles) & set(auth.roles)):
+        if not can_use_agent(agent.allowed_roles, auth.roles):
             raise HTTPException(status_code=403, detail="Not allowed to use this agent.")
         system_prompt = agent.system_prompt
         mcp_servers = agent.mcp_servers
@@ -56,6 +57,7 @@ async def list_sessions(store=Depends(get_store), auth: AuthContext = Depends(re
             "session_id": s.session_id,
             "state": s.state,
             "user_id": s.user_id,
+            "agent_id": s.agent_id,
             "created_at": s.created_at,
             "updated_at": s.updated_at,
             "message_count": s.message_count,
@@ -71,6 +73,7 @@ async def get_session_route(session: Session = Depends(_get_session), store=Depe
         "session_id": session.session_id,
         "state": session.state,
         "user_id": session.user_id,
+        "agent_id": session.agent_id,
         "message_count": len(session.messages),
         "messages": [
             {"role": m.role.value, "content": m.content}

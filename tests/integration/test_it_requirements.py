@@ -428,6 +428,18 @@ def test_R8_agent_author_cannot_pick_an_agents_servers(h):
     h.run(scenario)
 
 
+def test_a_session_names_the_agent_it_was_started_with(h):
+    """A platform's proxy decides from it whether a session belongs to the
+    page asking (Bailey's shim: only its own deployment's agents)."""
+    async def scenario(h):
+        agent_id = await h.create_agent()
+        sid = await h.start_session("alice", agent_id=agent_id)
+        assert (await h.api("GET", f"/sessions/{sid}")).json()["agent_id"] == agent_id
+        listed = {s["session_id"]: s["agent_id"] for s in (await h.api("GET", "/sessions")).json()}
+        assert listed[sid] == agent_id
+    h.run(scenario)
+
+
 def test_R10_deleting_an_agent_keeps_its_sessions_and_their_history(h):
     """Bailey's daemon (agent-author) removes the agent of a removed deployment.
     The conversations held with it stay, as the audit trail, and a request

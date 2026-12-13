@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from api.deps import AuthContext, get_agent, get_store, require_auth
-from core.auth.roles import can_author_agents, can_set_connectors
+from core.auth.roles import can_author_agents, can_manage_agents, can_set_connectors, can_use_agent
 from core.mcp.client import mcp_client
 from models.agents import AgentRecord
 
@@ -36,7 +36,7 @@ class AgentRequest(BaseModel):
     mcp_servers: list[str] = []
     model: Optional[str] = None
     metadata: dict = {}
-    allowed_roles: list[str] = []  # empty = any authenticated user may start a session
+    allowed_roles: list[str] = []  # "*" = anyone signed in; empty = admins only
 
 
 class AgentUpdateRequest(BaseModel):
@@ -89,14 +89,25 @@ async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depend
     return _agent_response(agent, auth)
 
 
+def _visible(agent: AgentRecord, auth: AuthContext) -> bool:
+    """A caller sees the agents they may start a session with; those who
+    manage agents see all. Another team's agents, their names, servers and
+    roles, are none of a user's business, and a list a page shows the user
+    holds only agents that will not refuse them."""
+    return can_manage_agents(auth.roles) or can_use_agent(agent.allowed_roles, auth.roles)
+
+
 @router.get("")
 async def list_agents(store=Depends(get_store), auth=Depends(require_auth)):
     agents = await store.list_agents()
-    return [_agent_response(a, auth) for a in agents]
+    return [_agent_response(a, auth) for a in agents if _visible(a, auth)]
 
 
 @router.get("/{agent_id}")
 async def get_agent_route(auth=Depends(require_auth), agent: AgentRecord = Depends(get_agent)):
+    # 404, not 403: an agent the caller may not see does not exist for them.
+    if not _visible(agent, auth):
+        raise HTTPException(status_code=404, detail="Agent not found.")
     return _agent_response(agent, auth)
 
 

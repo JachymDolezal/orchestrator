@@ -44,6 +44,18 @@ def can_set_connectors(roles: list[str]) -> bool:
     return ADMIN_ROLE in roles or CONNECTOR_ADMIN_ROLE in roles
 
 
+def can_manage_agents(roles: list[str]) -> bool:
+    """Sees every agent: those who write agents or set their servers."""
+    return can_author_agents(roles) or can_set_connectors(roles)
+
+
+def can_use_agent(allowed_roles: list[str], roles: list[str]) -> bool:
+    """May start a session with an agent: admins, holders of one of its roles,
+    and anyone signed in when its roles include "*". An agent that names no
+    roles is for admins only, like a tool without a policy (R2)."""
+    return ADMIN_ROLE in roles or "*" in allowed_roles or bool(set(allowed_roles) & set(roles))
+
+
 class RoleMapper(Protocol):
     async def get_roles(self, claims: dict, access_token: str) -> list[str]: ...
 

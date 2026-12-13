@@ -3,7 +3,9 @@
 Spec under test:
   - every /agents route requires a valid token → 401 otherwise
   - unauthenticated callers get 401 for any agent id, existing or not (no ID enumeration)
-  - any authenticated user may read agents (list / get)
+  - a user reads (lists / gets) only the agents they may start a session with: those
+    that name "*" or one of their roles; any other, including an agent that names no
+    roles (admins only), is absent from the list and 404 to get. Admins, agent-authors and connector-admin see every agent.
   - admins and agent-authors may create / update / delete agents and reload the tool
     cache → 403 otherwise, and a rejected call has no side effect
   - an agent's MCP servers are set only by admins and connector-admin; an agent author
@@ -33,6 +35,7 @@ from models.agents import AgentRecord
 
 ADMIN = {"Authorization": "Bearer admin-token"}
 USER = {"Authorization": "Bearer user-token"}
+FINANCE = {"Authorization": "Bearer finance-token"}
 AUTHOR = {"Authorization": "Bearer author-token"}
 CONNECTOR = {"Authorization": "Bearer connector-token"}
 INVALID = {"Authorization": "Bearer invalid-token"}
@@ -40,6 +43,7 @@ INVALID = {"Authorization": "Bearer invalid-token"}
 _TOKENS = {
     "admin-token": ({"sub": "admin-1"}, ["admin"]),
     "user-token": ({"sub": "user-1"}, ["user"]),
+    "finance-token": ({"sub": "user-2"}, ["finance"]),
     "author-token": ({"sub": "service:coding-agent"}, ["agent-author"]),
     "connector-token": ({"sub": "service:bailey"}, ["connector-admin"]),
 }
@@ -116,7 +120,7 @@ def client(store, reload_calls, monkeypatch):
 @pytest.fixture
 def agent(store):
     import asyncio
-    return asyncio.run(store.create_agent(name="Existing", system_prompt="original"))
+    return asyncio.run(store.create_agent(name="Existing", system_prompt="original", allowed_roles=["*"]))
 
 
 MISSING_ID = "00000000-0000-0000-0000-000000000000"
@@ -153,7 +157,7 @@ def test_unauthenticated_cannot_probe_agent_ids(client, agent, method, body):
     assert existing.status_code == missing.status_code == 401
 
 
-# ── Reads: any authenticated user ────────────────────────────────────────────
+# ── Reads: the agents a user may use ────────────────────────────────────────────
 
 def test_user_can_list_agents(client, agent):
     resp = client.get("/agents", headers=USER)
@@ -169,6 +173,38 @@ def test_user_can_get_agent(client, agent):
 
 def test_get_missing_agent_is_404(client):
     assert client.get(f"/agents/{MISSING_ID}", headers=USER).status_code == 404
+
+
+@pytest.fixture
+def finance_agent(store):
+    import asyncio
+    return asyncio.run(store.create_agent(name="Finance", allowed_roles=["finance"]))
+
+
+def test_a_user_does_not_see_an_agent_for_other_roles(client, agent, finance_agent):
+    assert [a["agent_id"] for a in client.get("/agents", headers=USER).json()] == [agent.id]
+    assert client.get(f"/agents/{finance_agent.id}", headers=USER).status_code == 404
+
+
+def test_an_agent_without_roles_is_for_admins_only(client, agent, store):
+    import asyncio
+    closed = asyncio.run(store.create_agent(name="Closed"))
+    assert [a["agent_id"] for a in client.get("/agents", headers=USER).json()] == [agent.id]
+    assert client.get(f"/agents/{closed.id}", headers=USER).status_code == 404
+    assert client.get(f"/agents/{closed.id}", headers=ADMIN).status_code == 200
+
+
+def test_a_user_sees_an_agent_for_one_of_their_roles(client, agent, finance_agent):
+    listed = {a["agent_id"] for a in client.get("/agents", headers=FINANCE).json()}
+    assert listed == {agent.id, finance_agent.id}
+    assert client.get(f"/agents/{finance_agent.id}", headers=FINANCE).status_code == 200
+
+
+@pytest.mark.parametrize("headers", [ADMIN, AUTHOR, CONNECTOR], ids=["admin", "agent-author", "connector-admin"])
+def test_those_who_manage_agents_see_every_agent(client, agent, finance_agent, headers):
+    listed = {a["agent_id"] for a in client.get("/agents", headers=headers).json()}
+    assert listed == {agent.id, finance_agent.id}
+    assert client.get(f"/agents/{finance_agent.id}", headers=headers).status_code == 200
 
 
 # ── 403: authenticated non-admin on admin routes ─────────────────────────────
