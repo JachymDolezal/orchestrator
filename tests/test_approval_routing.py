@@ -26,6 +26,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from config import get_settings
 import api.deps as deps
 from api.routes import approvals as approvals_routes
 from api.routes import chat as chat_routes
@@ -106,7 +107,7 @@ def session(store):
 
 @pytest.fixture
 def client(store, monkeypatch):
-    monkeypatch.setattr(deps.settings, "AUTH_DISABLED", False)
+    monkeypatch.setattr(get_settings(), "AUTH_DISABLED", False)
 
     async def fake_verify_token(token):
         return _TOKENS[token][0]

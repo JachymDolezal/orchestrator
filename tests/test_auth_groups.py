@@ -24,6 +24,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from config import get_settings
 from core.auth import oidc, roles
 
 PRIMARY = "https://auth.example.test"
@@ -56,9 +57,9 @@ class FakeJWKS:
 @pytest.fixture
 def issuers(monkeypatch):
     primary, second = Issuer(PRIMARY), Issuer(SECOND)
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", f"{PRIMARY}, {SECOND}")
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", "")
-    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "bitswan-apps")
+    monkeypatch.setattr(get_settings(), "OIDC_ISSUER_URLS", f"{PRIMARY}, {SECOND}")
+    monkeypatch.setattr(get_settings(), "OIDC_ISSUER_URL", "")
+    monkeypatch.setattr(get_settings(), "OIDC_AUDIENCE", "bitswan-apps")
     monkeypatch.setattr(oidc, "_jwks_clients", {PRIMARY: FakeJWKS(primary), SECOND: FakeJWKS(second)})
     return primary, second
 
@@ -95,9 +96,9 @@ def test_token_for_another_audience_is_rejected(issuers):
 
 def test_single_issuer_setting_still_works(monkeypatch):
     primary = Issuer(PRIMARY)
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URLS", "")
-    monkeypatch.setattr(oidc.settings, "OIDC_ISSUER_URL", PRIMARY)
-    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "bitswan-apps")
+    monkeypatch.setattr(get_settings(), "OIDC_ISSUER_URLS", "")
+    monkeypatch.setattr(get_settings(), "OIDC_ISSUER_URL", PRIMARY)
+    monkeypatch.setattr(get_settings(), "OIDC_AUDIENCE", "bitswan-apps")
     monkeypatch.setattr(oidc, "_jwks_clients", {PRIMARY: FakeJWKS(primary)})
     assert oidc.accepted_issuers() == [PRIMARY]
     assert verify(primary.token())["sub"] == "alice@example.test"
@@ -111,7 +112,7 @@ def test_a_token_without_audience_is_rejected(issuers):
 
 def test_without_a_configured_audience_every_token_is_rejected(issuers, monkeypatch):
     primary, _ = issuers
-    monkeypatch.setattr(oidc.settings, "OIDC_AUDIENCE", "")
+    monkeypatch.setattr(get_settings(), "OIDC_AUDIENCE", "")
     with pytest.raises(oidc.AuthError):
         verify(primary.token())
 
@@ -119,7 +120,7 @@ def test_without_a_configured_audience_every_token_is_rejected(issuers, monkeypa
 # ── AUTH_PROVIDER=groups ─────────────────────────────────────────────────────
 
 def group_roles(claims, monkeypatch, admin_group=""):
-    monkeypatch.setattr(roles.settings, "ADMIN_GROUP", admin_group)
+    monkeypatch.setattr(get_settings(), "ADMIN_GROUP", admin_group)
     return asyncio.run(roles.GroupsClaimRoleMapper().get_roles(claims, "token"))
 
 

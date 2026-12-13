@@ -26,7 +26,6 @@ from models.approvals import ApprovalRecord, ApprovalStatus
 from models.messages import ModelMessage, Role
 from models.tool_policy import ToolPolicyRecord
 
-settings = Settings()
 
 _TERMINAL_STATES = frozenset({"completed", "failed", "cancelled", "error"})
 
@@ -121,7 +120,8 @@ class SessionStore(Protocol):
 
 class PostgresSessionStore:
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, settings: Settings) -> None:
+        self._settings = settings
         from db.database import get_engine
         self._engine = get_engine(database_url)
         # Hot cache: keeps runtime Session objects (asyncio queues/tasks) in memory
@@ -402,7 +402,7 @@ class PostgresSessionStore:
         None falls back to APPROVAL_TIMEOUT_SECONDS, 0 means it never expires."""
         approval_id = str(uuid.uuid4())
         if timeout_seconds is None:
-            timeout_seconds = settings.APPROVAL_TIMEOUT_SECONDS
+            timeout_seconds = self._settings.APPROVAL_TIMEOUT_SECONDS
         expires_at = None
         if timeout_seconds:
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_seconds)

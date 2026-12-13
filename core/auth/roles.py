@@ -9,10 +9,9 @@ can only narrow permissions, never widen them (see get_role_mapper below).
 import logging
 from typing import Protocol
 
-from config import Settings
+from config import Settings, get_settings
 
 log = logging.getLogger(__name__)
-settings = Settings()
 
 # Canonical "admin" role — defined once here (core layer, no framework
 # dependency) so api/deps.py, core/mcp/client.py, and core/engine/tools.py
@@ -88,13 +87,17 @@ class GroupsClaimRoleMapper:
 
     _RESERVED = {ADMIN_ROLE, AGENT_AUTHOR_ROLE, CONNECTOR_ADMIN_ROLE}
 
+    def __init__(self):
+        self.settings = get_settings()
+
+
     async def get_roles(self, claims: dict, access_token: str) -> list[str]:
         groups = claims.get("groups")
         if not isinstance(groups, list):
             return []
         names = [g for g in groups if isinstance(g, str) and g]
         roles = [g for g in names if g not in self._RESERVED]
-        admin_group = settings.ADMIN_GROUP
+        admin_group = self.settings.ADMIN_GROUP
         if admin_group and admin_group in names:
             roles.append(ADMIN_ROLE)
         return roles
@@ -107,6 +110,8 @@ _MAPPERS: dict[str, type[RoleMapper]] = {
 
 
 def _build_role_mapper() -> RoleMapper:
+    settings = get_settings()
+
     mapper_cls = _MAPPERS.get(settings.AUTH_PROVIDER)
     if mapper_cls is None:
         raise RuntimeError(

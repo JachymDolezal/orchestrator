@@ -24,6 +24,7 @@ import threading
 import httpx
 import jwt
 
+from config import get_settings
 from core.session import SessionState
 
 ISSUER = "https://issuer.integration.test"
@@ -167,7 +168,7 @@ class Harness:
         from core.mcp.client import mcp_client
         from core.store import PostgresSessionStore
 
-        self.store = PostgresSessionStore(self.env.database_url)
+        self.store = PostgresSessionStore(self.env.database_url, get_settings())
         await self.store.init()
         async with self.store._engine.begin() as conn:
             await conn.execute(text(
@@ -180,7 +181,7 @@ class Harness:
             self.other_tools.calls.clear()
         self.webhook.received.clear()
 
-        self.engine = Engine()
+        self.engine = Engine(get_settings())
         self.engine.llm = self.llm
         self.app = main.app
         self.app.state.store = self.store

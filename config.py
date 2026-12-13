@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from functools import lru_cache
 
 
 class ServiceToken(BaseModel):
@@ -49,3 +50,8 @@ class Settings(BaseSettings):
     APPROVAL_TIMEOUT_SECONDS: int = 3600
     FAILURE_BUDGET: int = 3
     CORS_ORIGINS: list[str] = ["*"]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

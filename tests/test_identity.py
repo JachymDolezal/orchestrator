@@ -16,6 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
+from config import get_settings
 from core.mcp import identity
 
 
@@ -27,7 +28,7 @@ def _pem(key) -> str:
 @pytest.fixture
 def key(monkeypatch):
     k = ec.generate_private_key(ec.SECP256R1())
-    monkeypatch.setattr(identity.settings, "MCP_IDENTITY_PRIVATE_KEY", _pem(k))
+    monkeypatch.setattr(get_settings(), "MCP_IDENTITY_PRIVATE_KEY", _pem(k))
     return k
 
 
@@ -55,19 +56,19 @@ def test_the_published_key_set_is_public_and_verifies(key):
 
 
 def test_a_pem_with_escaped_newlines_works(monkeypatch, key):
-    monkeypatch.setattr(identity.settings, "MCP_IDENTITY_PRIVATE_KEY", _pem(key).replace("\n", "\\n"))
+    monkeypatch.setattr(get_settings(), "MCP_IDENTITY_PRIVATE_KEY", _pem(key).replace("\n", "\\n"))
     token = identity.mint_identity_assertion("alice", [], "http://tools:8080")
     jwt.decode(token, key.public_key(), algorithms=["ES256"], audience="http://tools:8080")
 
 
 def test_no_key_never_signs(monkeypatch):
-    monkeypatch.setattr(identity.settings, "MCP_IDENTITY_PRIVATE_KEY", "")
+    monkeypatch.setattr(get_settings(), "MCP_IDENTITY_PRIVATE_KEY", "")
     with pytest.raises(RuntimeError):
         identity.mint_identity_assertion("alice", [], "http://tools:8080")
 
 
 def test_a_key_that_is_not_p256_is_refused(monkeypatch):
-    monkeypatch.setattr(identity.settings, "MCP_IDENTITY_PRIVATE_KEY",
+    monkeypatch.setattr(get_settings(), "MCP_IDENTITY_PRIVATE_KEY",
                         _pem(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
     with pytest.raises(ValueError):
         identity.signing_key()

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from config import Settings
+from config import get_settings
 from models.approvals import ApprovalRecord
 
 log = logging.getLogger(__name__)
@@ -30,7 +30,6 @@ from models.events import (
 )
 from models.messages import ModelMessage, Role, ToolCallInfo
 
-settings = Settings()
 audit = logging.getLogger("audit.approval")
 
 
@@ -411,6 +410,7 @@ async def _fire_webhook(
     tool_args: dict,
     policy: dict,
 ) -> None:
+    settings = get_settings()
     if not settings.WEBHOOK_URL:
         log.info("approval=%s tool=%s: no WEBHOOK_URL, the request is visible only "
                  "through GET /approvals/pending", approval_id, tool_name)

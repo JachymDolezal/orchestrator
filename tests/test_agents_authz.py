@@ -28,6 +28,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from config import get_settings
 import api.deps as deps
 from api.routes import agents as agents_routes
 from core.auth.oidc import AuthError
@@ -98,7 +99,7 @@ def reload_calls(monkeypatch):
 
 @pytest.fixture
 def client(store, reload_calls, monkeypatch):
-    monkeypatch.setattr(deps.settings, "AUTH_DISABLED", False)
+    monkeypatch.setattr(get_settings(), "AUTH_DISABLED", False)
 
     async def fake_verify_token(token):
         if token not in _TOKENS:

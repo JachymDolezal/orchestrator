@@ -12,8 +12,8 @@ from models.events import TextDeltaEvent, TextDeltaPayload
 from models.messages import ModelMessage
 
 class Agent:
-    def __init__(self):
-        self.settings = Settings()
+    def __init__(self, settings: Settings):
+        self.settings = settings
 
         self.llm_provider = RequestyProvider(settings=self.settings)
 

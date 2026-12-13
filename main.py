@@ -25,10 +25,10 @@ from api.routes.sessions import router as sessions_router
 from api.routes.tool_policies import router as tool_policies_router, tools_router
 from api.routes.health import router as health_router
 from api.routes.identity import router as identity_router
-from config import Settings
+from config import get_settings
 from core.auth.oidc import accepted_issuers
 
-settings = Settings()
+settings = get_settings()
 
 # Fail closed at startup rather than silently accepting every request:
 # either real OIDC is configured, or auth is explicitly (and loudly) disabled.
@@ -82,7 +82,7 @@ signing_key()
 async def lifespan(app: FastAPI):
     if settings.DATABASE_URL:
         from core.store import PostgresSessionStore
-        store = PostgresSessionStore(settings.DATABASE_URL)
+        store = PostgresSessionStore(settings.DATABASE_URL, settings)
         await store.init()
         print(f"[db] connected to postgres")
     else:

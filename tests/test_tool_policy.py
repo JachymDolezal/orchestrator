@@ -19,6 +19,7 @@ import asyncio
 
 import pytest
 
+from config import get_settings
 from core.mcp.client import MCPClient, root_cause
 from models.tool_policy import ToolPolicyRecord, effective_risk
 
@@ -58,7 +59,7 @@ class PolicyStore:
 
 @pytest.fixture
 def client():
-    c = MCPClient()
+    c = MCPClient(get_settings())
     c._policy_cache = {
         SERVER: {
             "open_tool": {"risk": "low", "restricted": False},

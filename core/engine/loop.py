@@ -34,13 +34,12 @@ from models.events import (
 from models.messages import ModelMessage, Role
 from models.plan import PlanStatus
 
-settings = Settings()
-
 #:TODO make this a normal service
 
 class Engine:
-    def __init__(self):
-        self.llm = Agent()
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.llm = Agent(settings)
 
     async def run(self, session: Session, user_message: str, store) -> None:
         """Entry point: append user message then run the LLM loop."""
@@ -86,7 +85,7 @@ class Engine:
             log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
             #TODO : have a proper context manager that will be able to jump into the engine, make it user friendly and efficient -> try to optimize token usage too
-            for iteration in range(settings.MAX_ITERATIONS):
+            for iteration in range(self.settings.MAX_ITERATIONS):
                 log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
                 # TODO: find if we can have finish_reason enum based on the provider or something because it can be also a problem + its sus
                 text_buffer, tool_call_list, finish_reason = await self.llm.stream_llm(session, all_tools)
@@ -130,7 +129,7 @@ class Engine:
                                     return
                             else:
                                 # TODO: check if failure budget counts for rejects etc.
-                                session.failure_budget = settings.FAILURE_BUDGET
+                                session.failure_budget = self.settings.FAILURE_BUDGET
 
                             if session.cancel_requested:
                                 log.info("[%s] cancel requested — stopping", sid)
@@ -151,7 +150,7 @@ class Engine:
                     await session.emit(SessionCompletedEvent(data=SessionCompletedPayload()))
                     return
 
-            log.warning("[%s] max iterations (%d) reached", sid, settings.MAX_ITERATIONS)
+            log.warning("[%s] max iterations (%d) reached", sid, self.settings.MAX_ITERATIONS)
             if session.plan:
                 session.plan.complete()
             await store.set_state(session.session_id, "completed")

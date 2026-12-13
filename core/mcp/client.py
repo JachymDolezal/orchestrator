@@ -6,7 +6,7 @@ import logging
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-from config import Settings
+from config import Settings, get_settings
 from core.auth.roles import is_admin_role
 from core.mcp import identity
 from models.tool_policy import ANY_ROLE
@@ -26,9 +26,9 @@ def root_cause(e: BaseException) -> BaseException:
 
 class MCPClient:
 
-    def __init__(self):
+    def __init__(self, settings: Settings):
 
-        self.settings = Settings()
+        self.settings = settings
 
         # this should be somewhere else I guess
         self._POLICY_MARKER = "::policy::"
@@ -326,4 +326,4 @@ class MCPClient:
 # must be shared by every caller — the engine lists tools, the tool handler
 # resolves their server and policy, the reload route invalidates — so callers import this
 # instance rather than constructing their own.
-mcp_client = MCPClient()
+mcp_client = MCPClient(get_settings())

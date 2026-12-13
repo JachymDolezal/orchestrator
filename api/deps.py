@@ -7,15 +7,13 @@ from dataclasses import dataclass, field
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from config import Settings
+from config import get_settings
 from core.auth.oidc import AuthError, verify_token
 from core.auth.roles import get_roles, is_admin_role
 from core.session import Session
 from core.store import SessionStore
 from core.engine.loop import Engine
 from models.agents import AgentRecord
-
-settings = Settings()
 
 _bearer = HTTPBearer()
 
@@ -35,7 +33,7 @@ def _match_service_token(token: str) -> tuple[str, list[str]] | None:
     timing doesn't reveal which entry (if any) matched."""
     digest = hashlib.sha256(token.encode()).hexdigest()
     match = None
-    for name, entry in settings.SERVICE_TOKENS.items():
+    for name, entry in get_settings().SERVICE_TOKENS.items():
         if hmac.compare_digest(digest, entry.sha256):
             match = (name, list(entry.roles))
     return match
@@ -58,6 +56,7 @@ async def require_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
 ) -> AuthContext:
+    settings = get_settings()
     if settings.AUTH_DISABLED:
         ctx = AuthContext(
             user_id=settings.AUTH_DISABLED_USER_ID,
@@ -95,7 +94,7 @@ def get_store(request: Request) -> SessionStore:
     return request.app.state.store
 
 def get_engine(request: Request) -> Engine:
-    return Engine()
+    return Engine(get_settings())
 
 
 async def get_session(

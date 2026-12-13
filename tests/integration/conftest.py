@@ -10,7 +10,6 @@ The tests are skipped when the database is not reachable.
 import importlib
 import os
 import socket
-import sys
 from urllib.parse import urlparse
 
 import pytest
@@ -92,17 +91,11 @@ def _parts():
 
 
 def patch_settings(monkeypatch, **values):
-    """Set values on every Settings instance the orchestrator's modules hold."""
-    from config import Settings
-    from core.mcp.client import mcp_client
-    instances = {id(mcp_client.settings): mcp_client.settings}
-    for mod in list(sys.modules.values()):
-        s = getattr(mod, "settings", None)
-        if isinstance(s, Settings):
-            instances[id(s)] = s
-    for s in instances.values():
-        for key, value in values.items():
-            monkeypatch.setattr(s, key, value)
+    """Set values on the one Settings instance every module shares (get_settings)."""
+    from config import get_settings
+    settings = get_settings()
+    for key, value in values.items():
+        monkeypatch.setattr(settings, key, value)
 
 
 @pytest.fixture
@@ -111,12 +104,10 @@ def h(_parts, monkeypatch):
     tool_server, other_tool_server, webhook, idp = _parts
     for key, value in {**SETTINGS, "WEBHOOK_URL": webhook.url}.items():
         monkeypatch.setenv(key, value if isinstance(value, str) else __import__("json").dumps(value))
-    # Modules the unit tests imported first (core.auth.oidc among them) hold
-    # Settings built without these values: patch them before main's
-    # import-time checks read them, and again after for what main imports.
+    # The unit tests may have built the shared settings already, without these
+    # values: patch it before main's import-time checks read it.
     patch_settings(monkeypatch, **SETTINGS, WEBHOOK_URL=webhook.url)
     importlib.import_module("main")  # real app; import-time config checks run here
-    patch_settings(monkeypatch, **SETTINGS, WEBHOOK_URL=webhook.url)
 
     from core.auth import oidc
     monkeypatch.setattr(oidc, "_jwks_clients", {ISSUER: FakeJWKS(idp.public_key)})

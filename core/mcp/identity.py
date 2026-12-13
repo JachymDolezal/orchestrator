@@ -31,9 +31,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from config import Settings
-
-settings = Settings()
+from config import get_settings
 
 IDENTITY_HEADER = "X-Orchestrator-Identity"
 _ALGORITHM = "ES256"
@@ -66,6 +64,7 @@ def _load(pem: str) -> tuple[ec.EllipticCurvePrivateKey, dict]:
 def signing_key() -> tuple[ec.EllipticCurvePrivateKey, dict]:
     """The private key and its public JWK. Raises when none is configured or
     it is not an EC P-256 key — never falls back to signing nothing."""
+    settings = get_settings()
     if not settings.MCP_IDENTITY_PRIVATE_KEY:
         raise RuntimeError(
             "MCP_IDENTITY_PRIVATE_KEY is not configured — cannot forward a signed "
@@ -91,6 +90,6 @@ def mint_identity_assertion(user_id: str, roles: list[str], audience: str) -> st
         "roles": roles,
         "aud": audience,
         "iat": now,
-        "exp": now + settings.MCP_IDENTITY_TTL_SECONDS,
+        "exp": now + get_settings().MCP_IDENTITY_TTL_SECONDS,
     }
     return jwt.encode(claims, key, algorithm=_ALGORITHM, headers={"kid": jwk["kid"]})

@@ -38,6 +38,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from config import get_settings
 import api.deps as deps
 from api.routes import approvals as approvals_routes
 from core.mcp import client as client_module
@@ -321,8 +322,8 @@ def engine():
 
 @pytest.fixture
 def api(store, engine, monkeypatch):
-    monkeypatch.setattr(deps.settings, "AUTH_DISABLED", False)
-    monkeypatch.setattr(deps.settings, "SERVICE_TOKENS", {})
+    monkeypatch.setattr(get_settings(), "AUTH_DISABLED", False)
+    monkeypatch.setattr(get_settings(), "SERVICE_TOKENS", {})
 
     async def fake_verify_token(token):
         return {"sub": "manager-1"}

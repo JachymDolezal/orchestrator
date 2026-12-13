@@ -20,6 +20,7 @@ import asyncio
 
 import pytest
 
+from config import get_settings
 from core.engine import loop as loop_module
 from core.engine import meta_tools
 from core.session import Session
@@ -45,7 +46,7 @@ TEXT_TURN = ("done", [], "stop")
 class FakeLLM:
     """Replays scripted LLM responses. A call with no tools is the budget-exhausted summary request."""
 
-    def __init__(self):
+    def __init__(self, settings=None):
         self.script: list[tuple] = []
         self.summary_requests = 0
 
@@ -69,8 +70,8 @@ class FakeStore:
 
 @pytest.fixture
 def engine(monkeypatch):
-    monkeypatch.setattr(loop_module.settings, "FAILURE_BUDGET", BUDGET)
-    monkeypatch.setattr(loop_module.settings, "MAX_ITERATIONS", 20)
+    monkeypatch.setattr(get_settings(), "FAILURE_BUDGET", BUDGET)
+    monkeypatch.setattr(get_settings(), "MAX_ITERATIONS", 20)
     monkeypatch.setattr(loop_module, "Agent", FakeLLM)
 
     async def fake_list_tools(*args, **kwargs):
@@ -82,7 +83,7 @@ def engine(monkeypatch):
         return False
 
     monkeypatch.setattr(meta_tools, "handle", fake_meta_handle)
-    return loop_module.Engine()
+    return loop_module.Engine(get_settings())
 
 
 @pytest.fixture

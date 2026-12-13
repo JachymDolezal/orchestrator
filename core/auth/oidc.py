@@ -21,10 +21,9 @@ import httpx
 import jwt
 from jwt import PyJWKClient
 
-from config import Settings
+from config import Settings, get_settings
 
 log = logging.getLogger(__name__)
-settings = Settings()
 
 # Pinned explicitly — never let a token's own `alg` header decide how it's
 # verified. Honoring an attacker-supplied `alg` (e.g. "none", or switching to
@@ -44,6 +43,7 @@ class AuthError(Exception):
 
 def accepted_issuers() -> list[str]:
     """The issuers whose tokens are accepted, exactly as they appear in `iss`."""
+    settings = get_settings()
     raw = settings.OIDC_ISSUER_URLS or settings.OIDC_ISSUER_URL
     return [i.strip() for i in raw.split(",") if i.strip()]
 
@@ -94,6 +94,7 @@ def _verify_sync(token: str, jwks_client: PyJWKClient, issuer: str) -> dict:
     """The actual crypto + claim checks. Synchronous (PyJWT/PyJWKClient are
     sync libraries) — run via asyncio.to_thread so a JWKS cache-miss fetch
     doesn't block the event loop."""
+    settings = get_settings()
     if not settings.OIDC_AUDIENCE:
         # main.py refuses to start without it; this keeps the check from
         # ever being skipped if that changes.

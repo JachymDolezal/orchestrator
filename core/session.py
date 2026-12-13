@@ -1,14 +1,13 @@
 import asyncio
 from typing import Optional
 
-from config import Settings
+from config import get_settings
 from models.events import EventData
 from models.messages import ModelMessage, ToolCallInfo
 from models.plan import Plan
 from enum import Enum
 from dataclasses import dataclass, field
 
-_settings = Settings()
 
 class SessionState(str, Enum):
     active = "active"
@@ -58,7 +57,7 @@ class Session:
         # Plan tracking
         self.plan: Optional[Plan] = None
         self.cancel_requested: bool = False
-        self.failure_budget: int = _settings.FAILURE_BUDGET
+        self.failure_budget: int = get_settings().FAILURE_BUDGET
 
         # SSE pub/sub — each connected client gets its own queue
         self._client_queues: list[asyncio.Queue] = []
@@ -131,6 +130,6 @@ class Session:
         self.agent_task = None
         self.plan = None
         self.cancel_requested = False
-        self.failure_budget = _settings.FAILURE_BUDGET
+        self.failure_budget = get_settings().FAILURE_BUDGET
         self._event_log = []
         self._event_counter = 0
