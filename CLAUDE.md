@@ -261,9 +261,9 @@ Workflow `body` is plain markdown. Users edit it in the app's Settings UI. The A
 > **Shared UI components — read [`docs/ui-components-spec.md`](docs/ui-components-spec.md) first.**
 > The orchestrator defines a standard set of React components (approval card, tool badge,
 > markdown renderer, SSE streaming hook) that every integration must use consistently.
-> The reference implementation lives in
-> `hrmodule/internal-frontend-hr/src/hr/AiChatPage.tsx`.
-> Do not invent your own approval UI or markdown renderer — adapt from the reference.
+> They ship as the `@bitswan/orchestrator-ui` package (`packages/orchestrator-ui`);
+> `test-frontend/src/ChatPage.tsx` is a working app built on it.
+> Do not invent your own approval UI or markdown renderer — use the package.
 
 Generate a self-contained React component. Copy it into the existing app's component directory.
 Do not create a separate package. The component must handle all orchestrator communication internally.

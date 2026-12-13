@@ -9,9 +9,6 @@ The orchestrator's persistence (PostgreSQL), one repository per kind of record:
 Build one Store per process, at startup: the session repository's hot cache
 holds the running sessions, and a second instance would not see them.
 
-TODO:
-    - split the stores to separate files to deslopify it
-    - the postgres store should be refactored to reduce loc and also make it less clunky
 """
 
 from __future__ import annotations

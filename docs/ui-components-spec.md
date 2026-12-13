@@ -6,18 +6,9 @@ formatting look and behave the same across all integrations.
 
 ## Status
 
-**These components do not yet exist as a shared package.**
-Until a `@bitswan/orchestrator-ui` package is published, you must copy and adapt the
-reference implementation from:
-
-```
-hrmodule/internal-frontend-hr/src/hr/AiChatPage.tsx
-```
-
-Do not design your own approval UI or markdown renderer from scratch — copy from
-the reference and adjust styling to match the target app's design system.
-
-When the shared package exists, replace the inline implementations with imports:
+These components ship as the `@bitswan/orchestrator-ui` package
+(`packages/orchestrator-ui`). `test-frontend/src/ChatPage.tsx` is a working app built
+on it. Do not design your own approval UI or markdown renderer — import them:
 
 ```tsx
 import { ApprovalCard, ToolCallBadge, useOrchestratorChat } from '@bitswan/orchestrator-ui'

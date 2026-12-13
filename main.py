@@ -14,7 +14,6 @@ log = logging.getLogger(__name__)
 
 from fastapi.middleware.cors import CORSMiddleware
 from api.deps import require_auth
-from core.session import Session
 
 from api.routes.agents import router as agents_router
 from api.routes.approvals import router as approvals_router
@@ -80,19 +79,17 @@ signing_key()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.DATABASE_URL:
-        from core.store import Store
-        store = Store(settings.DATABASE_URL, settings)
-        await store.init()
-        print(f"[db] connected to postgres")
-    else:
-        raise RuntimeError("Databse not configured")
+    if not settings.DATABASE_URL:
+        raise RuntimeError("Database not configured")
+    from core.store import Store
+    store = Store(settings.DATABASE_URL, settings)
+    await store.init()
+    print("[db] connected to postgres")
 
     app.state.store = store
     yield
 
-    if hasattr(store, "close"):
-        await store.close()
+    await store.close()
 
 
 app = FastAPI(title="Orchestrator", lifespan=lifespan)
@@ -116,10 +113,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# MVP: single in-memory session.
-# Replace with a session store (PostgreSQL-backed) when persistence is added.
-app.state.session = Session("default")
 
 if __name__ == "__main__":
     uvicorn.run(

@@ -9,7 +9,7 @@ can only narrow permissions, never widen them (see get_role_mapper below).
 import logging
 from typing import Protocol
 
-from config import Settings, get_settings
+from config import get_settings
 
 log = logging.getLogger(__name__)
 

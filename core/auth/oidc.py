@@ -21,7 +21,7 @@ import httpx
 import jwt
 from jwt import PyJWKClient
 
-from config import Settings, get_settings
+from config import get_settings
 
 log = logging.getLogger(__name__)
 

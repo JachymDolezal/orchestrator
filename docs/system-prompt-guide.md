@@ -237,8 +237,8 @@ curl -X PUT http://localhost:8000/agents/$AGENT_ID \
 
 ## Worked example — HR module
 
-The HR module integration lives in `hrmodule/`. Its system prompt is at
-`hrmodule/backend-hr/docs/agent-system-prompt.md`. Key decisions made there:
+The HR module is a separate integration, not included in this repository. Key decisions
+made in its system prompt:
 
 - **Removed**: EDIT_FORM blocks and "Potvrďte: ano/ne" text confirms — the orchestrator
   approval card replaces these entirely.
@@ -251,7 +251,7 @@ The HR module integration lives in `hrmodule/`. Its system prompt is at
 - **Added**: The "Data ownership" section that clearly separates writable data
   (employees, contracts) from imported/computed data (Toggl hours, payroll calculations).
 
-MCP server: `hrmodule/mcp-server-hr/main.py` — 18 tools, risk annotations:
+Its MCP server has 18 tools, with these risk annotations:
 - `low` — all read tools (`list_employees`, `get_contracts`, `run_sql`, etc.)
 - `medium` — `update_employee`, `create_employee`, `create_contract`, `update_contract`,
   `undo_change`, `generate_contract_document`
