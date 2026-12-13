@@ -12,9 +12,14 @@ export function useOrchestratorChat({
   orchestratorUrl,
   apiKey,
   agentId,
-  sessionStorageKey = 'orchestrator-session-id',
+  sessionStorageKey,
 }: OrchestratorChatOptions): OrchestratorChatReturn {
-  const storageKey = sessionStorageKey
+  // Each agent keeps its own conversation: a page that switches agents (and
+  // remounts the chat with key={agentId}) restores that agent's session,
+  // never another agent's.
+  const storageKey = sessionStorageKey ?? (agentId ? `orchestrator-session-id:${agentId}` : 'orchestrator-session-id')
+  // '' = the page is still looking its agent up.
+  const agentPending = agentId === ''
 
   const [sessionId, setSessionId] = useState<string | null>(() => {
     try { return sessionStorage.getItem(storageKey) } catch { return null }
@@ -267,7 +272,7 @@ export function useOrchestratorChat({
   // ── Actions ──────────────────────────────────────────────────────────────────
 
   const send = useCallback(async (text: string) => {
-    if (!text.trim() || busy) return
+    if (!text.trim() || busy || agentPending) return
 
     setItems(prev => [...prev, { kind: 'text', role: 'user', content: text }])
     setBusy(true)
@@ -299,7 +304,7 @@ export function useOrchestratorChat({
       setBusy(false)
       abortRef.current = null
     }
-  }, [busy, ensureSession, orchestratorUrl, apiKey, runSSEStream])
+  }, [busy, agentPending, ensureSession, orchestratorUrl, apiKey, runSSEStream])
 
   const confirm = useCallback(async (requestId: string, approved: boolean, args?: Record<string, unknown>) => {
     if (!sessionId) return
@@ -444,7 +449,7 @@ export function useOrchestratorChat({
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream])
 
-  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession }
+  return { items, busy, iterationLimitReached, agentPending, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession }
 }
 
 function resolvedState(decision: string): ApprovalMessage['state'] {

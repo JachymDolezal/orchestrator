@@ -38,9 +38,13 @@ export type ChatItem = TextMessage | ApprovalMessage | ToolCallMessage
 export interface OrchestratorChatOptions {
   orchestratorUrl: string
   apiKey: string
-  /** Agent ID to attach to newly created sessions. */
+  /** Agent ID to attach to newly created sessions. Omit it for sessions
+   * without an agent. `''` means the agent is not known yet (still being
+   * looked up): nothing is sent, and no session is created, until it is. */
   agentId?: string
-  /** sessionStorage key used to persist the active session across page reloads. Default: 'orchestrator-session-id'. */
+  /** sessionStorage key used to persist the active session across page reloads.
+   * Default: 'orchestrator-session-id', plus ':<agentId>' when an agent is
+   * given, so each agent keeps its own conversation. */
   sessionStorageKey?: string
 }
 
@@ -51,6 +55,8 @@ export interface OrchestratorChatReturn {
   busy: boolean
   /** True after a `session.iteration_limit` event — the session cannot accept new messages. */
   iterationLimitReached: boolean
+  /** True while `agentId` is `''`: the agent is not known yet, so `send` does nothing. */
+  agentPending: boolean
   /** Active session ID, or null if no session has been created yet. */
   sessionId: string | null
   /** Send a user message and open an SSE stream for the response. */
@@ -69,6 +75,17 @@ export interface OrchestratorChatReturn {
   loadSession: (sessionId: string) => Promise<void>
   /** True while the initial history is being fetched on mount or after loadSession. */
   isLoadingHistory: boolean
+}
+
+// ── Agents ────────────────────────────────────────────────────────────────────
+
+/** An agent a user may choose: the orchestrator's `GET /agents` entries fit
+ * as they are, and so do a platform's own lists of them. */
+export interface AgentOption {
+  agent_id: string
+  name: string
+  /** One line saying what the agent is for. */
+  description?: string
 }
 
 // ── Sessions list ─────────────────────────────────────────────────────────────

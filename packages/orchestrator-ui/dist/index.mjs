@@ -4,9 +4,10 @@ function useOrchestratorChat({
   orchestratorUrl,
   apiKey,
   agentId,
-  sessionStorageKey = "orchestrator-session-id"
+  sessionStorageKey
 }) {
-  const storageKey = sessionStorageKey;
+  const storageKey = sessionStorageKey ?? (agentId ? `orchestrator-session-id:${agentId}` : "orchestrator-session-id");
+  const agentPending = agentId === "";
   const [sessionId, setSessionId] = useState(() => {
     try {
       return sessionStorage.getItem(storageKey);
@@ -217,7 +218,7 @@ function useOrchestratorChat({
     loadSession(sessionId);
   }, []);
   const send = useCallback(async (text) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || agentPending) return;
     setItems((prev) => [...prev, { kind: "text", role: "user", content: text }]);
     setBusy(true);
     const abortCtrl = new AbortController();
@@ -244,7 +245,7 @@ function useOrchestratorChat({
       setBusy(false);
       abortRef.current = null;
     }
-  }, [busy, ensureSession, orchestratorUrl, apiKey, runSSEStream]);
+  }, [busy, agentPending, ensureSession, orchestratorUrl, apiKey, runSSEStream]);
   const confirm = useCallback(async (requestId, approved, args) => {
     if (!sessionId) return;
     setItems((prev) => prev.map(
@@ -374,7 +375,7 @@ Briefly acknowledge that you have this context and are ready to continue.`;
       abortRef.current = null;
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream]);
-  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession };
+  return { items, busy, iterationLimitReached, agentPending, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession };
 }
 function resolvedState(decision) {
   switch (decision) {
@@ -417,9 +418,41 @@ function useOrchestratorSessions({
   return { sessions, loading, refresh, deleteSession };
 }
 
+// src/components/AgentPicker.tsx
+import { jsx, jsxs } from "react/jsx-runtime";
+function AgentPicker({ agents, value, onChange, label = "Agent", disabled }) {
+  const chosen = agents.find((a) => a.agent_id === value);
+  return /* @__PURE__ */ jsxs("div", { style: { display: "flex", flexDirection: "column", gap: 4 }, children: [
+    /* @__PURE__ */ jsxs("label", { style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-muted, #888)" }, children: [
+      label,
+      /* @__PURE__ */ jsxs(
+        "select",
+        {
+          value,
+          disabled: disabled || agents.length === 0,
+          onChange: (e) => onChange(e.target.value),
+          style: {
+            padding: "4px 8px",
+            borderRadius: 6,
+            border: "1px solid var(--border, #ddd)",
+            background: "var(--surface, #fff)",
+            color: "var(--text, inherit)",
+            fontSize: 13
+          },
+          children: [
+            !chosen && /* @__PURE__ */ jsx("option", { value: "", children: agents.length === 0 ? "No agents available" : "Choose an agent\u2026" }),
+            agents.map((a) => /* @__PURE__ */ jsx("option", { value: a.agent_id, title: a.description, children: a.name }, a.agent_id))
+          ]
+        }
+      )
+    ] }),
+    chosen?.description && /* @__PURE__ */ jsx("span", { style: { fontSize: 12, color: "var(--text-muted, #888)" }, children: chosen.description })
+  ] });
+}
+
 // src/components/ApprovalCard.tsx
 import { useState as useState3 } from "react";
-import { jsx, jsxs } from "react/jsx-runtime";
+import { jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
 function resolveFieldLabel(key, fieldLabels) {
   return fieldLabels?.[key] ?? key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -458,7 +491,7 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
     }
     onConfirm(item.request_id, true, converted);
   }
-  return /* @__PURE__ */ jsxs("div", { style: {
+  return /* @__PURE__ */ jsxs2("div", { style: {
     border: `1px solid ${riskColor}`,
     borderRadius: 8,
     padding: "12px 14px",
@@ -466,8 +499,8 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
     maxWidth: "80%",
     fontSize: 13
   }, children: [
-    /* @__PURE__ */ jsxs("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }, children: [
-      /* @__PURE__ */ jsx("span", { style: {
+    /* @__PURE__ */ jsxs2("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }, children: [
+      /* @__PURE__ */ jsx2("span", { style: {
         background: riskColor,
         color: "#fff",
         borderRadius: 4,
@@ -475,11 +508,11 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
         fontSize: 11,
         fontWeight: 600
       }, children: riskLabel }),
-      /* @__PURE__ */ jsx("span", { style: { fontWeight: 600 }, children: toolLabel })
+      /* @__PURE__ */ jsx2("span", { style: { fontWeight: 600 }, children: toolLabel })
     ] }),
-    visibleArgs.length > 0 && /* @__PURE__ */ jsx("div", { style: { marginBottom: 12, display: "flex", flexDirection: "column", gap: 6 }, children: visibleArgs.map(([key, val]) => /* @__PURE__ */ jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ jsx("span", { style: { color: "var(--text-muted, #888)", minWidth: 130, fontSize: 12, flexShrink: 0 }, children: resolveFieldLabel(key, fieldLabels) }),
-      editMode ? /* @__PURE__ */ jsx(
+    visibleArgs.length > 0 && /* @__PURE__ */ jsx2("div", { style: { marginBottom: 12, display: "flex", flexDirection: "column", gap: 6 }, children: visibleArgs.map(([key, val]) => /* @__PURE__ */ jsxs2("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ jsx2("span", { style: { color: "var(--text-muted, #888)", minWidth: 130, fontSize: 12, flexShrink: 0 }, children: resolveFieldLabel(key, fieldLabels) }),
+      editMode ? /* @__PURE__ */ jsx2(
         "input",
         {
           type: typeof val === "number" ? "number" : "text",
@@ -493,27 +526,27 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
             borderRadius: 4
           }
         }
-      ) : /* @__PURE__ */ jsx("span", { style: { fontWeight: 500 }, children: resolveFieldValue(key, val, formatValue) })
+      ) : /* @__PURE__ */ jsx2("span", { style: { fontWeight: 500 }, children: resolveFieldValue(key, val, formatValue) })
     ] }, key)) }),
-    item.state === "pending" && !editMode && /* @__PURE__ */ jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ jsx(Btn, { color: "#4caf50", onClick: () => onConfirm(item.request_id, true), children: "Approve" }),
-      /* @__PURE__ */ jsx(Btn, { color: "#e53e3e", onClick: () => onConfirm(item.request_id, false), children: "Reject" }),
-      visibleArgs.length > 0 && /* @__PURE__ */ jsx(Btn, { color: "#888", onClick: startEdit, children: "Edit" })
+    item.state === "pending" && !editMode && /* @__PURE__ */ jsxs2("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ jsx2(Btn, { color: "#4caf50", onClick: () => onConfirm(item.request_id, true), children: "Approve" }),
+      /* @__PURE__ */ jsx2(Btn, { color: "#e53e3e", onClick: () => onConfirm(item.request_id, false), children: "Reject" }),
+      visibleArgs.length > 0 && /* @__PURE__ */ jsx2(Btn, { color: "#888", onClick: startEdit, children: "Edit" })
     ] }),
-    item.state === "pending" && editMode && /* @__PURE__ */ jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ jsx(Btn, { color: "#4caf50", onClick: approveWithEdits, children: "Approve with changes" }),
-      /* @__PURE__ */ jsx(Btn, { color: "#888", onClick: () => setEditMode(false), children: "Cancel" })
+    item.state === "pending" && editMode && /* @__PURE__ */ jsxs2("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ jsx2(Btn, { color: "#4caf50", onClick: approveWithEdits, children: "Approve with changes" }),
+      /* @__PURE__ */ jsx2(Btn, { color: "#888", onClick: () => setEditMode(false), children: "Cancel" })
     ] }),
-    item.state === "approved" && /* @__PURE__ */ jsxs("div", { style: { color: "var(--success, #38a169)", fontWeight: 600, fontSize: 12 }, children: [
+    item.state === "approved" && /* @__PURE__ */ jsxs2("div", { style: { color: "var(--success, #38a169)", fontWeight: 600, fontSize: 12 }, children: [
       "\u2713 Approved",
       item.decided_by ? ` by ${item.decided_by}` : ""
     ] }),
-    item.state === "rejected" && /* @__PURE__ */ jsxs("div", { style: { color: "var(--error, #e53e3e)", fontWeight: 600, fontSize: 12 }, children: [
+    item.state === "rejected" && /* @__PURE__ */ jsxs2("div", { style: { color: "var(--error, #e53e3e)", fontWeight: 600, fontSize: 12 }, children: [
       "\u2717 Rejected",
       item.decided_by ? ` by ${item.decided_by}` : ""
     ] }),
-    item.state === "waiting_external" && /* @__PURE__ */ jsxs("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }, children: [
-      /* @__PURE__ */ jsxs("span", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
+    item.state === "waiting_external" && /* @__PURE__ */ jsxs2("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ jsxs2("span", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
         "Waiting for ",
         item.approver_role || "external",
         " approval\u2026",
@@ -521,10 +554,10 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
         " ",
         "The approver will see this conversation."
       ] }),
-      onWithdraw && /* @__PURE__ */ jsx(Btn, { color: "#888", onClick: () => onWithdraw(item.request_id), children: "Withdraw" })
+      onWithdraw && /* @__PURE__ */ jsx2(Btn, { color: "#888", onClick: () => onWithdraw(item.request_id), children: "Withdraw" })
     ] }),
-    item.state === "withdrawn" && /* @__PURE__ */ jsx("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Withdrawn \u2014 the action did not run" }),
-    item.state === "expired" && /* @__PURE__ */ jsx("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Expired before anyone decided \u2014 the action did not run" })
+    item.state === "withdrawn" && /* @__PURE__ */ jsx2("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Withdrawn \u2014 the action did not run" }),
+    item.state === "expired" && /* @__PURE__ */ jsx2("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Expired before anyone decided \u2014 the action did not run" })
   ] });
 }
 function formatWhen(iso) {
@@ -532,7 +565,7 @@ function formatWhen(iso) {
   return isNaN(d.getTime()) ? iso : d.toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" });
 }
 function Btn({ color, onClick, children }) {
-  return /* @__PURE__ */ jsx(
+  return /* @__PURE__ */ jsx2(
     "button",
     {
       onClick,
@@ -551,12 +584,12 @@ function Btn({ color, onClick, children }) {
 }
 
 // src/components/ToolCallBadge.tsx
-import { Fragment, jsx as jsx2, jsxs as jsxs2 } from "react/jsx-runtime";
+import { Fragment, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 var SPIN_CSS = `@keyframes orchestrator-spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }`;
 function ToolCallBadge({ item, resultPreviewLength = 60 }) {
-  return /* @__PURE__ */ jsxs2(Fragment, { children: [
-    /* @__PURE__ */ jsx2("style", { children: SPIN_CSS }),
-    /* @__PURE__ */ jsxs2("div", { style: {
+  return /* @__PURE__ */ jsxs3(Fragment, { children: [
+    /* @__PURE__ */ jsx3("style", { children: SPIN_CSS }),
+    /* @__PURE__ */ jsxs3("div", { style: {
       display: "inline-flex",
       alignItems: "center",
       gap: 6,
@@ -568,9 +601,9 @@ function ToolCallBadge({ item, resultPreviewLength = 60 }) {
       color: "var(--text-muted, #888)",
       maxWidth: "80%"
     }, children: [
-      !item.done ? /* @__PURE__ */ jsx2("span", { style: { animation: "orchestrator-spin 1s linear infinite", display: "inline-block" }, children: "\u27F3" }) : /* @__PURE__ */ jsx2("span", { children: "\u2713" }),
-      /* @__PURE__ */ jsx2("code", { style: { fontSize: 11 }, children: item.tool }),
-      item.done && item.result && /* @__PURE__ */ jsxs2("span", { style: {
+      !item.done ? /* @__PURE__ */ jsx3("span", { style: { animation: "orchestrator-spin 1s linear infinite", display: "inline-block" }, children: "\u27F3" }) : /* @__PURE__ */ jsx3("span", { children: "\u2713" }),
+      /* @__PURE__ */ jsx3("code", { style: { fontSize: 11 }, children: item.tool }),
+      item.done && item.result && /* @__PURE__ */ jsxs3("span", { style: {
         color: "var(--text-muted, #888)",
         overflow: "hidden",
         textOverflow: "ellipsis",
@@ -599,7 +632,7 @@ function normalizeInternalPath(rawHref) {
 }
 
 // src/components/MarkdownMessage.tsx
-import { Fragment as Fragment2, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { Fragment as Fragment2, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 function InlineFormatted({ text, onNavigate }) {
   const parts = [];
   let remaining = text;
@@ -616,16 +649,16 @@ function InlineFormatted({ text, onNavigate }) {
     const idx = first.index ?? 0;
     if (idx > 0) parts.push(remaining.slice(0, idx));
     if (first === boldMatch) {
-      parts.push(/* @__PURE__ */ jsx3("strong", { children: first[1] }, key++));
+      parts.push(/* @__PURE__ */ jsx4("strong", { children: first[1] }, key++));
     } else if (first === codeMatch) {
       parts.push(
-        /* @__PURE__ */ jsx3("code", { style: { background: "var(--surface, #f5f5f5)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
+        /* @__PURE__ */ jsx4("code", { style: { background: "var(--surface, #f5f5f5)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
       );
     } else if (first === linkMatch) {
       const href = normalizeInternalPath(linkMatch[2]);
       if (href.startsWith("/") && onNavigate) {
         parts.push(
-          /* @__PURE__ */ jsx3(
+          /* @__PURE__ */ jsx4(
             "a",
             {
               href,
@@ -641,13 +674,13 @@ function InlineFormatted({ text, onNavigate }) {
         );
       } else {
         parts.push(
-          /* @__PURE__ */ jsx3("a", { href, style: { color: "var(--primary, #3b82f6)", textDecoration: "underline" }, children: linkMatch[1] }, key++)
+          /* @__PURE__ */ jsx4("a", { href, style: { color: "var(--primary, #3b82f6)", textDecoration: "underline" }, children: linkMatch[1] }, key++)
         );
       }
     }
     remaining = remaining.slice(idx + first[0].length);
   }
-  return /* @__PURE__ */ jsx3(Fragment2, { children: parts });
+  return /* @__PURE__ */ jsx4(Fragment2, { children: parts });
 }
 function renderMarkdown(text, onNavigate) {
   const lines = text.split("\n");
@@ -664,15 +697,15 @@ function renderMarkdown(text, onNavigate) {
         i++;
       }
       elements.push(
-        /* @__PURE__ */ jsxs3("table", { style: { borderCollapse: "collapse", margin: "8px 0", fontSize: 13, width: "100%" }, children: [
-          /* @__PURE__ */ jsx3("thead", { children: /* @__PURE__ */ jsx3("tr", { children: headers.map((h, j) => /* @__PURE__ */ jsx3("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", fontWeight: 600 }, children: /* @__PURE__ */ jsx3(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
-          /* @__PURE__ */ jsx3("tbody", { children: rows.map((row, ri) => /* @__PURE__ */ jsx3("tr", { children: row.map((cell, ci) => /* @__PURE__ */ jsx3("td", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px" }, children: /* @__PURE__ */ jsx3(InlineFormatted, { text: cell, onNavigate }) }, ci)) }, ri)) })
+        /* @__PURE__ */ jsxs4("table", { style: { borderCollapse: "collapse", margin: "8px 0", fontSize: 13, width: "100%" }, children: [
+          /* @__PURE__ */ jsx4("thead", { children: /* @__PURE__ */ jsx4("tr", { children: headers.map((h, j) => /* @__PURE__ */ jsx4("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", fontWeight: 600 }, children: /* @__PURE__ */ jsx4(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
+          /* @__PURE__ */ jsx4("tbody", { children: rows.map((row, ri) => /* @__PURE__ */ jsx4("tr", { children: row.map((cell, ci) => /* @__PURE__ */ jsx4("td", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px" }, children: /* @__PURE__ */ jsx4(InlineFormatted, { text: cell, onNavigate }) }, ci)) }, ri)) })
         ] }, `t${i}`)
       );
       continue;
     }
     if (!line.trim()) {
-      elements.push(/* @__PURE__ */ jsx3("div", { style: { height: 8 } }, `s${i}`));
+      elements.push(/* @__PURE__ */ jsx4("div", { style: { height: 8 } }, `s${i}`));
       i++;
       continue;
     }
@@ -680,16 +713,16 @@ function renderMarkdown(text, onNavigate) {
     if (hm) {
       const size = hm[1].length === 1 ? 16 : hm[1].length === 2 ? 14 : 13;
       elements.push(
-        /* @__PURE__ */ jsx3("div", { style: { fontWeight: 600, fontSize: size, margin: "6px 0" }, children: /* @__PURE__ */ jsx3(InlineFormatted, { text: hm[2], onNavigate }) }, `h${i}`)
+        /* @__PURE__ */ jsx4("div", { style: { fontWeight: 600, fontSize: size, margin: "6px 0" }, children: /* @__PURE__ */ jsx4(InlineFormatted, { text: hm[2], onNavigate }) }, `h${i}`)
       );
       i++;
       continue;
     }
     if (/^\s*[-*]\s/.test(line)) {
       elements.push(
-        /* @__PURE__ */ jsxs3("div", { style: { paddingLeft: 16 }, children: [
+        /* @__PURE__ */ jsxs4("div", { style: { paddingLeft: 16 }, children: [
           "\u2022 ",
-          /* @__PURE__ */ jsx3(InlineFormatted, { text: line.replace(/^\s*[-*]\s/, ""), onNavigate })
+          /* @__PURE__ */ jsx4(InlineFormatted, { text: line.replace(/^\s*[-*]\s/, ""), onNavigate })
         ] }, `l${i}`)
       );
       i++;
@@ -698,26 +731,27 @@ function renderMarkdown(text, onNavigate) {
     const nm = line.match(/^\s*(\d+)\.\s(.+)$/);
     if (nm) {
       elements.push(
-        /* @__PURE__ */ jsxs3("div", { style: { paddingLeft: 16 }, children: [
+        /* @__PURE__ */ jsxs4("div", { style: { paddingLeft: 16 }, children: [
           nm[1],
           ". ",
-          /* @__PURE__ */ jsx3(InlineFormatted, { text: nm[2], onNavigate })
+          /* @__PURE__ */ jsx4(InlineFormatted, { text: nm[2], onNavigate })
         ] }, `n${i}`)
       );
       i++;
       continue;
     }
     elements.push(
-      /* @__PURE__ */ jsx3("div", { children: /* @__PURE__ */ jsx3(InlineFormatted, { text: line, onNavigate }) }, `p${i}`)
+      /* @__PURE__ */ jsx4("div", { children: /* @__PURE__ */ jsx4(InlineFormatted, { text: line, onNavigate }) }, `p${i}`)
     );
     i++;
   }
-  return /* @__PURE__ */ jsx3(Fragment2, { children: elements });
+  return /* @__PURE__ */ jsx4(Fragment2, { children: elements });
 }
 function MarkdownMessage({ content, onNavigate }) {
-  return /* @__PURE__ */ jsx3(Fragment2, { children: renderMarkdown(content, onNavigate) });
+  return /* @__PURE__ */ jsx4(Fragment2, { children: renderMarkdown(content, onNavigate) });
 }
 export {
+  AgentPicker,
   ApprovalCard,
   MarkdownMessage,
   ToolCallBadge,

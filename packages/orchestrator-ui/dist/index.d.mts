@@ -32,9 +32,13 @@ type ChatItem = TextMessage | ApprovalMessage | ToolCallMessage;
 interface OrchestratorChatOptions {
     orchestratorUrl: string;
     apiKey: string;
-    /** Agent ID to attach to newly created sessions. */
+    /** Agent ID to attach to newly created sessions. Omit it for sessions
+     * without an agent. `''` means the agent is not known yet (still being
+     * looked up): nothing is sent, and no session is created, until it is. */
     agentId?: string;
-    /** sessionStorage key used to persist the active session across page reloads. Default: 'orchestrator-session-id'. */
+    /** sessionStorage key used to persist the active session across page reloads.
+     * Default: 'orchestrator-session-id', plus ':<agentId>' when an agent is
+     * given, so each agent keeps its own conversation. */
     sessionStorageKey?: string;
 }
 interface OrchestratorChatReturn {
@@ -44,6 +48,8 @@ interface OrchestratorChatReturn {
     busy: boolean;
     /** True after a `session.iteration_limit` event — the session cannot accept new messages. */
     iterationLimitReached: boolean;
+    /** True while `agentId` is `''`: the agent is not known yet, so `send` does nothing. */
+    agentPending: boolean;
     /** Active session ID, or null if no session has been created yet. */
     sessionId: string | null;
     /** Send a user message and open an SSE stream for the response. */
@@ -62,6 +68,14 @@ interface OrchestratorChatReturn {
     loadSession: (sessionId: string) => Promise<void>;
     /** True while the initial history is being fetched on mount or after loadSession. */
     isLoadingHistory: boolean;
+}
+/** An agent a user may choose: the orchestrator's `GET /agents` entries fit
+ * as they are, and so do a platform's own lists of them. */
+interface AgentOption {
+    agent_id: string;
+    name: string;
+    /** One line saying what the agent is for. */
+    description?: string;
 }
 interface OrchestratorSessionSummary {
     session_id: string;
@@ -126,6 +140,29 @@ declare function useOrchestratorChat({ orchestratorUrl, apiKey, agentId, session
 
 declare function useOrchestratorSessions({ orchestratorUrl, apiKey, }: UseOrchestratorSessionsOptions): UseOrchestratorSessionsReturn;
 
+interface AgentPickerProps {
+    /** The agents to offer, e.g. the orchestrator's `GET /agents` (which holds only
+     * the agents the user may use) or a platform's own list of a page's agents. */
+    agents: AgentOption[];
+    /** The chosen agent's `agent_id`; `''` when none is chosen yet. */
+    value: string;
+    onChange: (agentId: string) => void;
+    /** Label before the list. Default: 'Agent'. */
+    label?: string;
+    disabled?: boolean;
+}
+/**
+ * Lets the user choose which agent to talk to. It only shows the agents it is
+ * given and fetches nothing, so the app decides which agents a page offers.
+ *
+ * A conversation belongs to one agent, so give the chat `key={agentId}`: it
+ * remounts on a switch and restores that agent's own conversation.
+ *
+ *   <AgentPicker agents={agents} value={agentId} onChange={setAgentId} />
+ *   <Chat key={agentId} agentId={agentId} />
+ */
+declare function AgentPicker({ agents, value, onChange, label, disabled }: AgentPickerProps): React.JSX.Element;
+
 interface ApprovalCardProps {
     item: ApprovalMessage;
     onConfirm: (requestId: string, approved: boolean, args?: Record<string, unknown>) => void;
@@ -163,4 +200,4 @@ declare function MarkdownMessage({ content, onNavigate }: MarkdownMessageProps):
  */
 declare function normalizeInternalPath(rawHref: string): string;
 
-export { ApprovalCard, type ApprovalCardProps, type ApprovalCreatedPayload, type ApprovalMessage, type ApprovalResolvedPayload, type ChatItem, type ErrorPayload, MarkdownMessage, type MarkdownMessageProps, type OrchestratorChatOptions, type OrchestratorChatReturn, type OrchestratorSessionSummary, type SessionCompletedPayload, type SessionIterationLimitPayload, type TextDeltaPayload, type TextMessage, ToolCallBadge, type ToolCallBadgeProps, type ToolCallMessage, type ToolCallResultPayload, type ToolCallStartedPayload, type UseOrchestratorSessionsOptions, type UseOrchestratorSessionsReturn, normalizeInternalPath, renderMarkdown, useOrchestratorChat, useOrchestratorSessions };
+export { type AgentOption, AgentPicker, type AgentPickerProps, ApprovalCard, type ApprovalCardProps, type ApprovalCreatedPayload, type ApprovalMessage, type ApprovalResolvedPayload, type ChatItem, type ErrorPayload, MarkdownMessage, type MarkdownMessageProps, type OrchestratorChatOptions, type OrchestratorChatReturn, type OrchestratorSessionSummary, type SessionCompletedPayload, type SessionIterationLimitPayload, type TextDeltaPayload, type TextMessage, ToolCallBadge, type ToolCallBadgeProps, type ToolCallMessage, type ToolCallResultPayload, type ToolCallStartedPayload, type UseOrchestratorSessionsOptions, type UseOrchestratorSessionsReturn, normalizeInternalPath, renderMarkdown, useOrchestratorChat, useOrchestratorSessions };

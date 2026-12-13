@@ -20,6 +20,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/index.ts
 var index_exports = {};
 __export(index_exports, {
+  AgentPicker: () => AgentPicker,
   ApprovalCard: () => ApprovalCard,
   MarkdownMessage: () => MarkdownMessage,
   ToolCallBadge: () => ToolCallBadge,
@@ -36,9 +37,10 @@ function useOrchestratorChat({
   orchestratorUrl,
   apiKey,
   agentId,
-  sessionStorageKey = "orchestrator-session-id"
+  sessionStorageKey
 }) {
-  const storageKey = sessionStorageKey;
+  const storageKey = sessionStorageKey ?? (agentId ? `orchestrator-session-id:${agentId}` : "orchestrator-session-id");
+  const agentPending = agentId === "";
   const [sessionId, setSessionId] = (0, import_react.useState)(() => {
     try {
       return sessionStorage.getItem(storageKey);
@@ -249,7 +251,7 @@ function useOrchestratorChat({
     loadSession(sessionId);
   }, []);
   const send = (0, import_react.useCallback)(async (text) => {
-    if (!text.trim() || busy) return;
+    if (!text.trim() || busy || agentPending) return;
     setItems((prev) => [...prev, { kind: "text", role: "user", content: text }]);
     setBusy(true);
     const abortCtrl = new AbortController();
@@ -276,7 +278,7 @@ function useOrchestratorChat({
       setBusy(false);
       abortRef.current = null;
     }
-  }, [busy, ensureSession, orchestratorUrl, apiKey, runSSEStream]);
+  }, [busy, agentPending, ensureSession, orchestratorUrl, apiKey, runSSEStream]);
   const confirm = (0, import_react.useCallback)(async (requestId, approved, args) => {
     if (!sessionId) return;
     setItems((prev) => prev.map(
@@ -406,7 +408,7 @@ Briefly acknowledge that you have this context and are ready to continue.`;
       abortRef.current = null;
     }
   }, [items, agentId, orchestratorUrl, apiKey, storageKey, runSSEStream]);
-  return { items, busy, iterationLimitReached, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession };
+  return { items, busy, iterationLimitReached, agentPending, isLoadingHistory, sessionId, send, confirm, withdraw, cancel, clear, summarize, loadSession };
 }
 function resolvedState(decision) {
   switch (decision) {
@@ -449,9 +451,41 @@ function useOrchestratorSessions({
   return { sessions, loading, refresh, deleteSession };
 }
 
+// src/components/AgentPicker.tsx
+var import_jsx_runtime = require("react/jsx-runtime");
+function AgentPicker({ agents, value, onChange, label = "Agent", disabled }) {
+  const chosen = agents.find((a) => a.agent_id === value);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", flexDirection: "column", gap: 4 }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text-muted, #888)" }, children: [
+      label,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+        "select",
+        {
+          value,
+          disabled: disabled || agents.length === 0,
+          onChange: (e) => onChange(e.target.value),
+          style: {
+            padding: "4px 8px",
+            borderRadius: 6,
+            border: "1px solid var(--border, #ddd)",
+            background: "var(--surface, #fff)",
+            color: "var(--text, inherit)",
+            fontSize: 13
+          },
+          children: [
+            !chosen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: agents.length === 0 ? "No agents available" : "Choose an agent\u2026" }),
+            agents.map((a) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: a.agent_id, title: a.description, children: a.name }, a.agent_id))
+          ]
+        }
+      )
+    ] }),
+    chosen?.description && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontSize: 12, color: "var(--text-muted, #888)" }, children: chosen.description })
+  ] });
+}
+
 // src/components/ApprovalCard.tsx
 var import_react3 = require("react");
-var import_jsx_runtime = require("react/jsx-runtime");
+var import_jsx_runtime2 = require("react/jsx-runtime");
 function resolveFieldLabel(key, fieldLabels) {
   return fieldLabels?.[key] ?? key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -490,7 +524,7 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
     }
     onConfirm(item.request_id, true, converted);
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: {
     border: `1px solid ${riskColor}`,
     borderRadius: 8,
     padding: "12px 14px",
@@ -498,8 +532,8 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
     maxWidth: "80%",
     fontSize: 13
   }, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: {
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: {
         background: riskColor,
         color: "#fff",
         borderRadius: 4,
@@ -507,11 +541,11 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
         fontSize: 11,
         fontWeight: 600
       }, children: riskLabel }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontWeight: 600 }, children: toolLabel })
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontWeight: 600 }, children: toolLabel })
     ] }),
-    visibleArgs.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { marginBottom: 12, display: "flex", flexDirection: "column", gap: 6 }, children: visibleArgs.map(([key, val]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { color: "var(--text-muted, #888)", minWidth: 130, fontSize: 12, flexShrink: 0 }, children: resolveFieldLabel(key, fieldLabels) }),
-      editMode ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    visibleArgs.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: { marginBottom: 12, display: "flex", flexDirection: "column", gap: 6 }, children: visibleArgs.map(([key, val]) => /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { color: "var(--text-muted, #888)", minWidth: 130, fontSize: 12, flexShrink: 0 }, children: resolveFieldLabel(key, fieldLabels) }),
+      editMode ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
         "input",
         {
           type: typeof val === "number" ? "number" : "text",
@@ -525,27 +559,27 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
             borderRadius: 4
           }
         }
-      ) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { fontWeight: 500 }, children: resolveFieldValue(key, val, formatValue) })
+      ) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontWeight: 500 }, children: resolveFieldValue(key, val, formatValue) })
     ] }, key)) }),
-    item.state === "pending" && !editMode && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#4caf50", onClick: () => onConfirm(item.request_id, true), children: "Approve" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#e53e3e", onClick: () => onConfirm(item.request_id, false), children: "Reject" }),
-      visibleArgs.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#888", onClick: startEdit, children: "Edit" })
+    item.state === "pending" && !editMode && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#4caf50", onClick: () => onConfirm(item.request_id, true), children: "Approve" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#e53e3e", onClick: () => onConfirm(item.request_id, false), children: "Reject" }),
+      visibleArgs.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#888", onClick: startEdit, children: "Edit" })
     ] }),
-    item.state === "pending" && editMode && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#4caf50", onClick: approveWithEdits, children: "Approve with changes" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#888", onClick: () => setEditMode(false), children: "Cancel" })
+    item.state === "pending" && editMode && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#4caf50", onClick: approveWithEdits, children: "Approve with changes" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#888", onClick: () => setEditMode(false), children: "Cancel" })
     ] }),
-    item.state === "approved" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { color: "var(--success, #38a169)", fontWeight: 600, fontSize: 12 }, children: [
+    item.state === "approved" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { color: "var(--success, #38a169)", fontWeight: 600, fontSize: 12 }, children: [
       "\u2713 Approved",
       item.decided_by ? ` by ${item.decided_by}` : ""
     ] }),
-    item.state === "rejected" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { color: "var(--error, #e53e3e)", fontWeight: 600, fontSize: 12 }, children: [
+    item.state === "rejected" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { color: "var(--error, #e53e3e)", fontWeight: 600, fontSize: 12 }, children: [
       "\u2717 Rejected",
       item.decided_by ? ` by ${item.decided_by}` : ""
     ] }),
-    item.state === "waiting_external" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
+    item.state === "waiting_external" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { style: { color: "var(--text-muted, #888)", fontSize: 12 }, children: [
         "Waiting for ",
         item.approver_role || "external",
         " approval\u2026",
@@ -553,10 +587,10 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
         " ",
         "The approver will see this conversation."
       ] }),
-      onWithdraw && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Btn, { color: "#888", onClick: () => onWithdraw(item.request_id), children: "Withdraw" })
+      onWithdraw && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(Btn, { color: "#888", onClick: () => onWithdraw(item.request_id), children: "Withdraw" })
     ] }),
-    item.state === "withdrawn" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Withdrawn \u2014 the action did not run" }),
-    item.state === "expired" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Expired before anyone decided \u2014 the action did not run" })
+    item.state === "withdrawn" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Withdrawn \u2014 the action did not run" }),
+    item.state === "expired" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { style: { color: "var(--text-muted, #888)", fontWeight: 600, fontSize: 12 }, children: "Expired before anyone decided \u2014 the action did not run" })
   ] });
 }
 function formatWhen(iso) {
@@ -564,7 +598,7 @@ function formatWhen(iso) {
   return isNaN(d.getTime()) ? iso : d.toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" });
 }
 function Btn({ color, onClick, children }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
     "button",
     {
       onClick,
@@ -583,12 +617,12 @@ function Btn({ color, onClick, children }) {
 }
 
 // src/components/ToolCallBadge.tsx
-var import_jsx_runtime2 = require("react/jsx-runtime");
+var import_jsx_runtime3 = require("react/jsx-runtime");
 var SPIN_CSS = `@keyframes orchestrator-spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }`;
 function ToolCallBadge({ item, resultPreviewLength = 60 }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("style", { children: SPIN_CSS }),
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { style: {
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("style", { children: SPIN_CSS }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { style: {
       display: "inline-flex",
       alignItems: "center",
       gap: 6,
@@ -600,9 +634,9 @@ function ToolCallBadge({ item, resultPreviewLength = 60 }) {
       color: "var(--text-muted, #888)",
       maxWidth: "80%"
     }, children: [
-      !item.done ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { animation: "orchestrator-spin 1s linear infinite", display: "inline-block" }, children: "\u27F3" }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { children: "\u2713" }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("code", { style: { fontSize: 11 }, children: item.tool }),
-      item.done && item.result && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { style: {
+      !item.done ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { style: { animation: "orchestrator-spin 1s linear infinite", display: "inline-block" }, children: "\u27F3" }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: "\u2713" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("code", { style: { fontSize: 11 }, children: item.tool }),
+      item.done && item.result && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { style: {
         color: "var(--text-muted, #888)",
         overflow: "hidden",
         textOverflow: "ellipsis",
@@ -631,7 +665,7 @@ function normalizeInternalPath(rawHref) {
 }
 
 // src/components/MarkdownMessage.tsx
-var import_jsx_runtime3 = require("react/jsx-runtime");
+var import_jsx_runtime4 = require("react/jsx-runtime");
 function InlineFormatted({ text, onNavigate }) {
   const parts = [];
   let remaining = text;
@@ -648,16 +682,16 @@ function InlineFormatted({ text, onNavigate }) {
     const idx = first.index ?? 0;
     if (idx > 0) parts.push(remaining.slice(0, idx));
     if (first === boldMatch) {
-      parts.push(/* @__PURE__ */ (0, import_jsx_runtime3.jsx)("strong", { children: first[1] }, key++));
+      parts.push(/* @__PURE__ */ (0, import_jsx_runtime4.jsx)("strong", { children: first[1] }, key++));
     } else if (first === codeMatch) {
       parts.push(
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("code", { style: { background: "var(--surface, #f5f5f5)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("code", { style: { background: "var(--surface, #f5f5f5)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
       );
     } else if (first === linkMatch) {
       const href = normalizeInternalPath(linkMatch[2]);
       if (href.startsWith("/") && onNavigate) {
         parts.push(
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
             "a",
             {
               href,
@@ -673,13 +707,13 @@ function InlineFormatted({ text, onNavigate }) {
         );
       } else {
         parts.push(
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("a", { href, style: { color: "var(--primary, #3b82f6)", textDecoration: "underline" }, children: linkMatch[1] }, key++)
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("a", { href, style: { color: "var(--primary, #3b82f6)", textDecoration: "underline" }, children: linkMatch[1] }, key++)
         );
       }
     }
     remaining = remaining.slice(idx + first[0].length);
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_jsx_runtime3.Fragment, { children: parts });
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_jsx_runtime4.Fragment, { children: parts });
 }
 function renderMarkdown(text, onNavigate) {
   const lines = text.split("\n");
@@ -696,15 +730,15 @@ function renderMarkdown(text, onNavigate) {
         i++;
       }
       elements.push(
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("table", { style: { borderCollapse: "collapse", margin: "8px 0", fontSize: 13, width: "100%" }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("tr", { children: headers.map((h, j) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", fontWeight: 600 }, children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("tbody", { children: rows.map((row, ri) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("tr", { children: row.map((cell, ci) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("td", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px" }, children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: cell, onNavigate }) }, ci)) }, ri)) })
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("table", { style: { borderCollapse: "collapse", margin: "8px 0", fontSize: 13, width: "100%" }, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tr", { children: headers.map((h, j) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", fontWeight: 600 }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tbody", { children: rows.map((row, ri) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tr", { children: row.map((cell, ci) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("td", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px" }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: cell, onNavigate }) }, ci)) }, ri)) })
         ] }, `t${i}`)
       );
       continue;
     }
     if (!line.trim()) {
-      elements.push(/* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { style: { height: 8 } }, `s${i}`));
+      elements.push(/* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { style: { height: 8 } }, `s${i}`));
       i++;
       continue;
     }
@@ -712,16 +746,16 @@ function renderMarkdown(text, onNavigate) {
     if (hm) {
       const size = hm[1].length === 1 ? 16 : hm[1].length === 2 ? 14 : 13;
       elements.push(
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { style: { fontWeight: 600, fontSize: size, margin: "6px 0" }, children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: hm[2], onNavigate }) }, `h${i}`)
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { style: { fontWeight: 600, fontSize: size, margin: "6px 0" }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: hm[2], onNavigate }) }, `h${i}`)
       );
       i++;
       continue;
     }
     if (/^\s*[-*]\s/.test(line)) {
       elements.push(
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { style: { paddingLeft: 16 }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { style: { paddingLeft: 16 }, children: [
           "\u2022 ",
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: line.replace(/^\s*[-*]\s/, ""), onNavigate })
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: line.replace(/^\s*[-*]\s/, ""), onNavigate })
         ] }, `l${i}`)
       );
       i++;
@@ -730,27 +764,28 @@ function renderMarkdown(text, onNavigate) {
     const nm = line.match(/^\s*(\d+)\.\s(.+)$/);
     if (nm) {
       elements.push(
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { style: { paddingLeft: 16 }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { style: { paddingLeft: 16 }, children: [
           nm[1],
           ". ",
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: nm[2], onNavigate })
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: nm[2], onNavigate })
         ] }, `n${i}`)
       );
       i++;
       continue;
     }
     elements.push(
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(InlineFormatted, { text: line, onNavigate }) }, `p${i}`)
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: line, onNavigate }) }, `p${i}`)
     );
     i++;
   }
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_jsx_runtime3.Fragment, { children: elements });
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_jsx_runtime4.Fragment, { children: elements });
 }
 function MarkdownMessage({ content, onNavigate }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_jsx_runtime3.Fragment, { children: renderMarkdown(content, onNavigate) });
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(import_jsx_runtime4.Fragment, { children: renderMarkdown(content, onNavigate) });
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
+  AgentPicker,
   ApprovalCard,
   MarkdownMessage,
   ToolCallBadge,
