@@ -43,6 +43,6 @@ def effective_risk(declared: str | None, record: "ToolPolicyRecord | None") -> s
     """The stricter of the tool server's declared risk and the administrator's.
     The tool author can only make a tool stricter, never weaker than the admin
     set it, and the admin cannot lower what the author declared (S4)."""
-    declared = declared if declared in RISK_ORDER else "medium"
+    declared = declared if declared in RISK_ORDER else "high"
     admin = record.risk if record is not None and record.risk in RISK_ORDER else declared
     return max(declared, admin, key=RISK_ORDER.__getitem__)

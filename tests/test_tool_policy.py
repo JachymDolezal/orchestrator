@@ -2,7 +2,7 @@
 
 Spec under test:
   - effective risk is the stricter of the tool server's declared tier and the admin's;
-    neither side can lower the other, and an unknown tier counts as medium
+    neither side can lower the other, and an unknown tier counts as high
   - only the policy store opens a tool to non-admins: a tool server declaring
     restricted:false opens nothing; "*" opens a tool to any signed-in user
   - admins may use every known tool; nobody may use a tool no listed server provides
@@ -33,8 +33,8 @@ def admin_set(risk):
     ("low", admin_set("high"), "high"),        # admin raises it
     ("high", admin_set("low"), "high"),        # admin cannot lower it
     ("medium", admin_set("low"), "medium"),
-    (None, None, "medium"),                    # no ::policy:: line
-    ("bogus", admin_set(""), "medium"),
+    (None, None, "high"),                      # no ::policy:: line
+    ("bogus", admin_set(""), "high"),
     ("low", admin_set("bogus"), "low"),
 ])
 def test_effective_risk_is_the_stricter_tier(declared, admin, expected):

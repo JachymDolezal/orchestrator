@@ -33,7 +33,7 @@ class MCPClient:
         # this should be somewhere else I guess
         self._POLICY_MARKER = "::policy::"
         self._VALID_RISK = {"low", "medium", "high"}
-        self._DEFAULT_POLICY = {"risk": "medium"}
+        self._DEFAULT_POLICY = {"risk": "high"}
 
         # Per-URL caches. Keys are MCP server base URLs.
         self._tools_cache: dict[str, list[dict]] = {}
@@ -57,7 +57,8 @@ class MCPClient:
         The ::policy:: line is stripped so the LLM only sees the human description.
 
         risk: low | medium | high — the tier the tool's author declares. A
-          missing marker, malformed JSON or an unknown value means "medium".
+          missing marker, malformed JSON or an unknown value means "high": a
+          tool that does not say how risky it is needs an approver (R2).
           An administrator can raise it (effective_risk), never the author
           lower it below the admin's.
         Who may use the tool and who approves it is never taken from here:
@@ -81,7 +82,7 @@ class MCPClient:
             policy = {}
 
         if policy.get("risk") not in self._VALID_RISK:
-            policy["risk"] = "medium"
+            policy["risk"] = "high"
 
         return description, policy
 

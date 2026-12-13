@@ -188,7 +188,7 @@ async def list_tools(store=Depends(get_store), auth: AuthContext = Depends(requi
         out.append({
             "tool": name,
             "server": server,
-            "declared_risk": declared.get("risk", "medium"),
+            "declared_risk": declared.get("risk", "high"),
             "risk": effective_risk(declared.get("risk"), record),
             "policy": _response(record) if record is not None else None,
             "previous_policy": _response(previous) if previous is not None else None,
