@@ -140,13 +140,24 @@ class SessionRepository:
             for r in rows.mappings()
         ]
 
-    async def delete(self, session_id: str) -> None:
-        self._cache.pop(session_id, None)
+    async def delete(self, session_id: str) -> bool:
+        """False when the session has a pending approval request: deleting it
+        would leave that request with no session to decide it in."""
         async with self._engine.begin() as conn:
-            await conn.execute(
-                text("DELETE FROM sessions WHERE id = :id"),
+            result = await conn.execute(
+                text("""
+                    DELETE FROM sessions WHERE id = :id
+                    AND NOT EXISTS (
+                        SELECT 1 FROM approval_requests
+                        WHERE session_id = :id AND status = 'pending'
+                    )
+                """),
                 {"id": session_id},
             )
+        if result.rowcount != 1:
+            return False
+        self._cache.pop(session_id, None)
+        return True
 
     async def add_message(self, session_id: str, message: ModelMessage) -> None:
         # In-memory list is managed by the caller — only persist to DB here

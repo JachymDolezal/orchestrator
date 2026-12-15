@@ -24,9 +24,21 @@ export function useOrchestratorSessions({
     }
   }, [orchestratorUrl, apiKey])
 
-  const deleteSession = useCallback(async (sessionId: string) => {
-    await fetch(`${orchestratorUrl}/sessions/${sessionId}`, { method: 'DELETE', headers: h() })
+  // Resolves to null when deleted, otherwise to a message for the user: the
+  // orchestrator refuses while the session runs or has a pending approval.
+  const deleteSession = useCallback(async (sessionId: string): Promise<string | null> => {
+    let resp: Response
+    try {
+      resp = await fetch(`${orchestratorUrl}/sessions/${sessionId}`, { method: 'DELETE', headers: h() })
+    } catch (err) {
+      return `Could not delete the session: ${(err as Error).message}`
+    }
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => null) as { detail?: string } | null
+      return body?.detail ?? `Could not delete the session (${resp.status}).`
+    }
     setSessions(prev => prev.filter(s => s.session_id !== sessionId))
+    return null
   }, [orchestratorUrl, apiKey])
 
   useEffect(() => { refresh() }, [refresh])

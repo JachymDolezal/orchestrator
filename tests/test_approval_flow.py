@@ -246,6 +246,7 @@ def test_medium_risk_decision_is_audited_with_who_decided(session, store, mcp, c
     lines = [r.getMessage() for r in caplog.records if r.name == "audit.approval"]
     assert len(lines) == 1
     assert "tool=mark_invoice_paid" in lines[0]
+    assert f"session={session.session_id}" in lines[0]
     assert "requester=user-1 decision=rejected by=user-1" in lines[0]
 
 

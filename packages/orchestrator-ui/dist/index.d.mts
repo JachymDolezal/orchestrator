@@ -98,7 +98,8 @@ interface UseOrchestratorSessionsReturn {
     sessions: OrchestratorSessionSummary[];
     loading: boolean;
     refresh: () => Promise<void>;
-    deleteSession: (sessionId: string) => Promise<void>;
+    /** null when deleted, otherwise the reason to show the user. */
+    deleteSession: (sessionId: string) => Promise<string | null>;
 }
 type TextDeltaPayload = {
     text: string;

@@ -102,7 +102,7 @@ POST /chat/{session_id}/confirm    — approve/reject a pending medium-risk tool
 POST   /sessions                   — create a session
 GET    /sessions                   — list all sessions
 GET    /sessions/{session_id}      — session details + message history
-DELETE /sessions/{session_id}      — delete a session
+DELETE /sessions/{session_id}      — delete a session (409 while it runs or has a pending approval)
 ```
 
 ### Docs

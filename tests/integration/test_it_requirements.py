@@ -611,6 +611,34 @@ def test_R10_approval_decisions_are_logged_with_the_approver(h, caplog):
     h.run(scenario)
 
 
+def test_R10_a_session_is_deleted_only_once_nothing_waits_on_it(h, caplog):
+    async def scenario(h):
+        sid, approval_id = await escalate_payment(h)
+        # The turn is still waiting for the decision.
+        r = await h.api("DELETE", f"/sessions/{sid}", user="alice")
+        assert r.status_code == 409 and "running" in r.json()["detail"]
+
+        # After a restart nothing runs, but the request still waits for a decision.
+        await h.restart()
+        r = await h.api("DELETE", f"/sessions/{sid}", user="alice")
+        assert r.status_code == 409 and "Withdraw" in r.json()["detail"]
+        assert (await h.api("GET", f"/sessions/{sid}", user="alice")).status_code == 200
+
+        with caplog.at_level(logging.INFO):
+            assert (await h.api("POST", f"/approvals/{approval_id}/withdraw", user="alice")).status_code == 200
+            await h.settle(sid)
+            assert (await h.api("DELETE", f"/sessions/{sid}", user="alice")).status_code == 204
+
+        assert (await h.api("GET", f"/sessions/{sid}", user="alice")).status_code == 404
+        # The decision outlives the conversation, still naming its session.
+        approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
+        assert approval["status"] == "withdrawn" and approval["session_id"] == sid
+        audit = [r.getMessage() for r in caplog.records if r.name.startswith("audit.")]
+        assert any(approval_id in line and f"session={sid}" in line and "decision=withdrawn" in line for line in audit)
+        assert f"session={sid} deleted owner=alice by=alice" in audit
+    h.run(scenario)
+
+
 # ── Agents and sessions ──────────────────────────────────────────────────────
 
 def test_agent_roles_limit_who_can_start_a_session(h):

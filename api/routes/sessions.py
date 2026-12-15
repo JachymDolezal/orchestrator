@@ -1,3 +1,4 @@
+import logging
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +9,7 @@ from core.auth.roles import can_use_agent
 from core.session import Session
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
+audit = logging.getLogger("audit.session")
 
 
 class CreateSessionRequest(BaseModel):
@@ -116,5 +118,14 @@ async def _pending_approval(session: Session, store) -> dict | None:
 
 
 @router.delete("/{session_id}", status_code=204)
-async def delete_session(session: Session = Depends(_get_session), store=Depends(get_store)):
-    await store.sessions.delete(session.session_id)
+async def delete_session(
+    session: Session = Depends(_get_session),
+    store=Depends(get_store),
+    auth: AuthContext = Depends(require_auth),
+):
+    # A running turn could still create an approval request after the check below.
+    if session.is_busy():
+        raise HTTPException(status_code=409, detail="The session is running.")
+    if not await store.sessions.delete(session.session_id):
+        raise HTTPException(status_code=409, detail="Withdraw the pending approval request first.")
+    audit.info("session=%s deleted owner=%s by=%s", session.session_id, session.user_id, auth.user_id)

@@ -35,16 +35,17 @@ audit = logging.getLogger("audit.approval")
 
 def audit_decision(approval: ApprovalRecord, decision: str, decided_by: str, reason: str = "") -> None:
     """One line per closed high-risk approval (R10): who asked, who decided, what."""
-    audit.info("approval=%s tool=%s server=%s requester=%s decision=%s by=%s%s",
-               approval.id, approval.tool_name, approval.tool_server or "-", approval.user_id, decision, decided_by,
+    audit.info("approval=%s session=%s tool=%s server=%s requester=%s decision=%s by=%s%s",
+               approval.id, approval.session_id, approval.tool_name, approval.tool_server or "-",
+               approval.user_id, decision, decided_by,
                f" reason={reason!r}" if reason else "")
 
 
 def audit_confirmation(session: Session, request_id: str, tool_name: str, server: str,
                        decision: str, decided_by: str) -> None:
     """The medium-risk counterpart of audit_decision, in the same format (R10)."""
-    audit.info("approval=%s tool=%s server=%s requester=%s decision=%s by=%s",
-               request_id, tool_name, server or "-", session.user_id, decision, decided_by)
+    audit.info("approval=%s session=%s tool=%s server=%s requester=%s decision=%s by=%s",
+               request_id, session.session_id, tool_name, server or "-", session.user_id, decision, decided_by)
 
 
 async def handle_tool(

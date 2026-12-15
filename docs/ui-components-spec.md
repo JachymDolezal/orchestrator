@@ -127,6 +127,13 @@ keeps each agent's session under its own sessionStorage key
 `agentId` is `''` (still being looked up) the hook sends nothing and creates
 no session (`agentPending`).
 
+### 6. Session list (`useOrchestratorSessions`, package 0.4.0+)
+
+`deleteSession(id)` resolves to `null` when the session was deleted, otherwise
+to a message for the user. The orchestrator refuses while the session runs or
+has a pending high-risk approval ("Withdraw the pending approval request
+first."). Show that message, and clear the open chat only on success.
+
 ---
 
 ## Planned: `@bitswan/orchestrator-ui` package

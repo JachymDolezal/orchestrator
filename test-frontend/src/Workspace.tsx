@@ -1,8 +1,9 @@
 import { useEffect, useState, useRef } from 'react'
 import { useAuth } from 'react-oidc-context'
 import { useOrchestratorChat, useOrchestratorSessions } from '@bitswan/orchestrator-ui'
-import { LogOutIcon } from 'lucide-react'
+import { LogOutIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { rolesFromToken } from './jwt'
@@ -26,6 +27,7 @@ export default function Workspace() {
   const isAdmin = roles.includes('admin')
 
   const [view, setView] = useState<'chat' | 'admin'>('chat')
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const [agents, setAgents] = useState<Agent[]>([])
   const [currentAgentId, setCurrentAgentId] = useState(DEFAULT_AGENT_ID)
 
@@ -68,9 +70,10 @@ export default function Workspace() {
     setView('chat')
   }
 
-  function handleDeleteSession(id: string) {
-    sessionsList.deleteSession(id)
-    if (id === chat.sessionId) chat.clear()
+  async function handleDeleteSession(id: string) {
+    const error = await sessionsList.deleteSession(id)
+    setDeleteError(error)
+    if (!error && id === chat.sessionId) chat.clear()
   }
 
   async function handleLogout() {
@@ -109,6 +112,18 @@ export default function Workspace() {
             Log out
           </Button>
         </header>
+
+        {deleteError && (
+          <Alert variant="destructive" className="rounded-none border-x-0 border-t-0">
+            <TriangleAlertIcon />
+            <AlertDescription className="flex items-center justify-between gap-2">
+              {deleteError}
+              <Button variant="ghost" size="icon" aria-label="Dismiss" onClick={() => setDeleteError(null)}>
+                <XIcon />
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
 
         {view === 'admin' && isAdmin
           ? <AdminPanel accessToken={accessToken} currentUsername={username} onAgentsChanged={refreshAgents} />

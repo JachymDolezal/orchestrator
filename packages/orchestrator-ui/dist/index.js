@@ -442,8 +442,18 @@ function useOrchestratorSessions({
     }
   }, [orchestratorUrl, apiKey]);
   const deleteSession = (0, import_react2.useCallback)(async (sessionId) => {
-    await fetch(`${orchestratorUrl}/sessions/${sessionId}`, { method: "DELETE", headers: h() });
+    let resp;
+    try {
+      resp = await fetch(`${orchestratorUrl}/sessions/${sessionId}`, { method: "DELETE", headers: h() });
+    } catch (err) {
+      return `Could not delete the session: ${err.message}`;
+    }
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => null);
+      return body?.detail ?? `Could not delete the session (${resp.status}).`;
+    }
     setSessions((prev) => prev.filter((s) => s.session_id !== sessionId));
+    return null;
   }, [orchestratorUrl, apiKey]);
   (0, import_react2.useEffect)(() => {
     refresh();

@@ -782,7 +782,7 @@ token from scripts/CI). See [Authentication](#authentication-keycloak-authorizat
 | POST | `/sessions` | Create session; body `{"agent_id": "...", "session_id": "optional", "metadata": {}}` |
 | GET | `/sessions` | List sessions |
 | GET | `/sessions/{session_id}` | Get session with message history |
-| DELETE | `/sessions/{session_id}` | Delete session |
+| DELETE | `/sessions/{session_id}` | Delete session → 204; **409** while it runs or has a pending high-risk approval (withdraw it first). Show the `detail` to the user |
 
 ### Chat
 
