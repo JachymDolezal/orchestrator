@@ -1,4 +1,4 @@
-"""Verifies the orchestrator's signed identity assertion (§3.9).
+"""Verifies the orchestrator's signed identity assertion.
 
 Self-contained on purpose: a real MCP server is a separate deployed service
 and can't import orchestrator internals (see CLAUDE.md, "MCP tools cannot

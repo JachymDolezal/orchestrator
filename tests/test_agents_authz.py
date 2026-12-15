@@ -1,4 +1,4 @@
-"""Authorization tests for /agents — agents are admin-managed (security-requirements.md §3.4).
+"""Authorization tests for /agents — agents are admin-managed.
 
 Spec under test:
   - every /agents route requires a valid token → 401 otherwise

@@ -25,10 +25,9 @@ the orchestrator. Only generate what is listed here.
 7. Update the frontend to create sessions with that agent_id
 ```
 
-**Before writing the system prompt, read [`docs/system-prompt-guide.md`](docs/system-prompt-guide.md).**
-It explains what the orchestrator handles automatically (approval gates, streaming, session
-persistence) so you do not duplicate that logic in the prompt. It also has the curl command
-to register the agent and a worked example from the HR module integration.
+**Before writing the system prompt, read [System Prompt Writing Guide](#system-prompt-writing-guide)
+below.** The orchestrator already handles approvals, streaming and session persistence, so the
+prompt must not repeat that logic.
 
 ---
 
@@ -727,13 +726,22 @@ A full working example is `scripts/seed_demo.py`.
 
 ## System Prompt Writing Guide
 
-The system prompt is the single most important thing for assistant quality. Include:
+The system prompt is the single most important thing for assistant quality.
+
+**Do not put the orchestrator's job in the prompt.** It pauses every medium- and high-risk
+tool call for the user's confirmation or an approver's decision, according to the tool's
+policy; the model only sees the result, or that the call was rejected. So never write "ask
+the user to confirm before calling a write tool" or "escalate to a manager": the model would
+ask twice, or refuse to call the tool. Likewise nothing about streaming, remembering earlier
+sessions, or plan states. Just call the tool.
+
+Include:
 
 **1. Role and context** — what the app is, who the user is, what the assistant can help with.
 
 **2. Tool usage rules:**
 - Always query the database before answering questions about data (never invent)
-- For write operations: show the user what will change and confirm before executing
+- For write operations: say what will change, then call the tool (the orchestrator asks for confirmation when the policy requires it)
 - After any write: immediately call a read tool to verify the change was saved
 - If a tool returns an error with a `suggestion`, follow it
 
@@ -748,7 +756,8 @@ query and update employee records, contracts, and payroll data.
 
 Rules:
 - Always query the database before answering questions — never guess at data values
-- Before updating any record: tell the user what you are about to change and wait for confirmation
+- Before updating any record: tell the user what you are about to change, then call the tool;
+  the orchestrator asks for confirmation when one is needed
 - After any update: call a read tool to confirm the change was saved correctly
 - If a tool returns {"error": ...}, read the "suggestion" field and follow it
 - Respond in the same language the user writes in

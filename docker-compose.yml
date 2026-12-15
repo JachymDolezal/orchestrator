@@ -42,7 +42,7 @@ services:
     profiles:
       - test
 
-  # Local dev IdP for testing the orchestrator's OIDC auth (§3.1/§3.2).
+  # Local dev IdP for testing the orchestrator's OIDC auth.
   # Imports keycloak/realm-export.json on startup: realm "orchestrator",
   # composite roles admin > manager > user, a public "dashboard" client
   # (Auth Code + PKCE only, no password grant) with a custom audience mapper

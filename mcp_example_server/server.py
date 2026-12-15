@@ -3,8 +3,8 @@ Invoice processing MCP server — fully mocked, no external dependencies.
 
 Business scenario: Accounts Payable assistant
   - Finance team asks the agent to review and action incoming vendor invoices
-  - Low-value invoices can be approved inline (medium risk, user confirms)
-  - Payments above the threshold require manager sign-off (high risk, webhook escalation)
+  - Approving an invoice needs the user's confirmation (medium risk)
+  - A payment or a bank-detail change waits for an approver (high risk)
 
 Single-step demo:
     "Show me the pending invoices"
@@ -118,7 +118,7 @@ async def list_invoices(ctx: Context) -> str:
 async def list_pending_invoices(ctx: Context) -> str:
     """List all invoices currently awaiting review or approval.
 
-    Object-level scoping example (§3.8): a caller without a manager/admin
+    Object-level scoping example: a caller without a manager/admin
     role only sees invoices they submitted themselves — everyone else's are
     hidden even though the tool itself is unrestricted. Real deployments
     would resolve the caller's identity against an actual ownership column;
@@ -208,8 +208,7 @@ async def reject_invoice(invoice_id: str, reason: str) -> str:
 async def process_payment(invoice_id: str) -> str:
     """Initiate payment for an approved invoice. Transfers funds to the vendor.
 
-    Requires manager approval before execution — this action moves money
-    and cannot be automatically undone.
+    Requires approval before execution: it moves money and cannot be undone.
 
     ::policy::{"risk":"high","restricted":true,"approver_role":"finance-manager","approval_policy":"payment-authorisation"}
     """

@@ -109,7 +109,6 @@ DELETE /sessions/{session_id}      — delete a session (409 while it runs or ha
 ```
 GET /docs                    — list available integration docs
 GET /docs/integration        — full integration guide (CLAUDE.md)
-GET /docs/system-prompt      — system prompt writing guide
 GET /docs/ui-components      — shared React component spec
 ```
 
