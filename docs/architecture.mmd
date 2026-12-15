@@ -1,0 +1,25 @@
+---
+config:
+  flowchart:
+    wrappingWidth: 400
+---
+%% Source of docs/architecture.png. Re-export after a change, from the repo root:
+%%   docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/docs:/data" ghcr.io/mermaid-js/mermaid-cli/mermaid-cli -i architecture.mmd -o architecture.png -b white -s 2
+flowchart LR
+    user(["User or approver<br/>(browser)"])
+    app["App frontend<br/>@bitswan/orchestrator-ui"]
+    idp["Keycloak<br/>(any OIDC provider)"]
+    orch["Orchestrator<br/>agent loop · tool policies · approvals"]
+    db[("PostgreSQL<br/>sessions · approvals · policies")]
+    llm["LLM<br/>(OpenAI-compatible API)"]
+    mcp["Tool servers (MCP)<br/>the app's data and actions"]
+    hook["Approver notification<br/>(optional webhook)"]
+
+    user --> app
+    app -- "login (PKCE)" --> idp
+    app -- "REST + SSE<br/>user's token" --> orch
+    orch -- "verify token (JWKS)" --> idp
+    orch --> db
+    orch -- "chat + allowed tools" --> llm
+    orch -- "tool call +<br/>signed identity" --> mcp
+    orch -. "high-risk request" .-> hook

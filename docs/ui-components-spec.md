@@ -99,7 +99,7 @@ Assistant messages must be rendered as markdown, not raw text.
 The SSE connection must be opened with `fetch` + `ReadableStream`, not `EventSource`,
 because `EventSource` cannot send the `Authorization` header.
 
-**Must handle all event types** (see `CLAUDE.md` → SSE event reference):
+**Must handle all event types** (see `AGENTS.md` → SSE event reference):
 `text_delta`, `tool_call.started`, `tool_call.result`,
 `approval_request.created`, `approval_request.resolved`,
 `plan.created`, `plan.step.started`, `plan.step.completed`, `plan.step.failed`,
@@ -143,33 +143,20 @@ first."). Show that message, and clear the open chat only on success.
 
 ---
 
-## Planned: `@bitswan/orchestrator-ui` package
-
-The goal is to extract the above into a standalone npm package so integrations
-do not need to copy code. The package should export:
+## Package exports
 
 ```ts
+// Hooks
+useOrchestratorChat, useOrchestratorSessions
 // Components
-export { ApprovalCard } from './ApprovalCard'
-export { ToolCallBadge } from './ToolCallBadge'
-export { MarkdownMessage } from './MarkdownMessage'
-
-// Hook
-export { useOrchestratorChat } from './useOrchestratorChat'
-
-// Types
-export type { ChatItem, TextMessage, ApprovalMessage, ToolCallMessage } from './types'
-
-// Helpers
-export { FIELD_LABELS, TOOL_LABELS, fieldLabel, fieldValue } from './labels'
+AgentPicker, ApprovalCard, ToolCallBadge, MarkdownMessage, renderMarkdown
+// Utils
+normalizeInternalPath
+// Types: ChatItem and its message types, the hooks' options and return types,
+// the SSE payload types and every component's props
 ```
 
-The `useOrchestratorChat` hook should own all SSE streaming, session management,
-approval confirmation, and cancel logic — the consuming component only handles layout.
-
-Styling should be token-based (CSS variables) so each app can theme the components
-without forking them.
-
-**Until this package exists:** copy from the reference implementation, keep the
-component structure identical to what's specified here, and add any app-specific
-field/tool label mappings on top.
+Install it from the orchestrator (`GET /packages/orchestrator-ui-latest.tgz`) or as a local
+file dependency, as `demo-dashboard/package.json` does. After changing `src/`, rebuild
+`dist/` (`npm run build`) and repack the tarball (`npm pack`, then copy it to
+`packages/orchestrator-ui-latest.tgz`).

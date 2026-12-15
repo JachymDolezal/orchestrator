@@ -23,7 +23,7 @@ _DOCS: dict[str, dict] = {
             "MCP server setup, React chat component, agent registration, "
             "SSE event reference, approval flow, and session management."
         ),
-        "path": _ROOT / "CLAUDE.md",
+        "path": _ROOT / "AGENTS.md",
     },
     "ui-components": {
         "name": "ui-components",

@@ -1,7 +1,7 @@
 """Verifies the orchestrator's signed identity assertion.
 
 Self-contained on purpose: a real MCP server is a separate deployed service
-and can't import orchestrator internals (see CLAUDE.md, "MCP tools cannot
+and can't import orchestrator internals (see AGENTS.md, "MCP tools cannot
 import from the app's backend internals"). Copy this pattern into your own
 MCP server rather than importing it from here.
 
