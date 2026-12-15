@@ -1,8 +1,10 @@
 [project]
 name = "orchestrator"
 version = "0.1.0"
-description = "Add your description here"
+description = "Runs AI agents whose tool calls are governed by per-tool policies and human approvals"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.135.1",

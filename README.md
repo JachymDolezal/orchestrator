@@ -113,3 +113,7 @@ tests/                unit and integration tests
   new tool server is only its tools.
 - **Hardening.** One-time identity tokens (`jti` with a replay cache), LLM retries and more
   provider quirks, and schema migrations.
+
+## License
+
+[Apache License 2.0](LICENSE). Copyright 2026 Jachym Dolezal; see [`NOTICE`](NOTICE).
