@@ -1,3 +1,7 @@
+# A fixed project name, so this file never shares containers or volumes with another
+# project that happens to live in a directory of the same name. scripts/demo_down.sh uses it.
+name: orchestrator-demo
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,7 +11,8 @@ services:
       POSTGRES_PASSWORD: orchestrator
       POSTGRES_DB: orchestrator
     ports:
-      - "5432:5432"
+      # For an orchestrator run on the host. Taken? POSTGRES_PORT=5434 docker compose up
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -52,6 +57,9 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Tokens always name the address the browser uses; containers fetch keys at keycloak:8080.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
     ports:
       - "8080:8080"
     volumes:
@@ -62,24 +70,88 @@ services:
       timeout: 5s
       retries: 30
 
-  minio:
-    image: minio/minio:latest
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+  # ── Demo: `docker compose up --build`, then open http://localhost:5173 ──────
+  # Needs LLM_API_KEY in .env (see .env.example). Sign in as test-user,
+  # test-manager, test-finance or test-admin (password = username).
+  # Stop and remove everything: scripts/demo_down.sh (asks first; --keep-data keeps the volumes).
+
+  # The orchestrator's identity signing key, made once and kept in a volume.
+  identity-key:
+    build: .
+    user: root
     volumes:
-      - minio_data:/data
+      - identity_key:/keys
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        test -s /keys/identity.pem ||
+        /app/.venv/bin/python -c "from cryptography.hazmat.primitives.asymmetric import ec;
+        from cryptography.hazmat.primitives import serialization as s;
+        print(ec.generate_private_key(ec.SECP256R1()).private_bytes(s.Encoding.PEM,
+        s.PrivateFormat.PKCS8, s.NoEncryption()).decode())" > /keys/identity.pem
+        && chmod 644 /keys/identity.pem
+
+  orchestrator:
+    build: .
+    depends_on:
+      postgres: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+      identity-key: { condition: service_completed_successfully }
+    environment:
+      LLM_API_KEY: ${LLM_API_KEY:?Set LLM_API_KEY in .env, see .env.example}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://router.requesty.ai/v1}
+      LLM_MODEL: ${LLM_MODEL:-vertex/gemini-3.1-flash-lite@eu}
+      DATABASE_URL: postgresql+asyncpg://orchestrator:orchestrator@postgres:5432/orchestrator
+      OIDC_ISSUER_URL: http://localhost:8080/realms/orchestrator
+      OIDC_DISCOVERY_URL: http://keycloak:8080/realms/orchestrator
+      OIDC_AUDIENCE: orchestrator-api
+      MCP_SERVER_URL: http://mcp-example:8001
+      CORS_ORIGINS: '["http://localhost:5173"]'
+    volumes:
+      - identity_key:/keys:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        export MCP_IDENTITY_PRIVATE_KEY="$$(cat /keys/identity.pem)" &&
+        exec /app/docker-entrypoint.sh /app/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  # The example tool server. Not published: only the orchestrator reaches it.
+  mcp-example:
+    build: .
+    depends_on:
+      orchestrator: { condition: service_healthy }
+    environment:
+      ORCHESTRATOR_URL: http://orchestrator:8000
+      MCP_SELF_URL: http://mcp-example:8001
+    command: ["/app/.venv/bin/python", "mcp_example_server/server.py"]
+
+  # Registers the demo agent and its tool policies, then exits.
+  seed:
+    build: .
+    depends_on:
+      orchestrator: { condition: service_healthy }
+      mcp-example: { condition: service_started }
+    environment:
+      KC_TOKEN_URL: http://keycloak:8080/realms/orchestrator/protocol/openid-connect/token
+      ORCHESTRATOR_URL: http://orchestrator:8000
+      MCP_URL: http://mcp-example:8001
+    command: ["/app/.venv/bin/python", "scripts/seed_demo.py"]
+    restart: "no"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: test-frontend/Dockerfile
+    ports:
+      - "5173:80"
 
 volumes:
   postgres_data:
-  minio_data:
+  identity_key:

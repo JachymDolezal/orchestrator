@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     # OIDC_ISSUER_URL. Each token is checked against the one it names.
     OIDC_ISSUER_URLS: str = ""
     OIDC_AUDIENCE: str = ""
+    # Where to fetch OIDC_ISSUER_URL's discovery document when the orchestrator
+    # cannot reach the issuer under its public address (e.g. Docker Compose).
+    # Tokens are still checked against OIDC_ISSUER_URL.
+    OIDC_DISCOVERY_URL: str = ""
     # How roles are read from a verified token: "keycloak" (realm_access.roles)
     # or "groups" (the standard groups claim; each group is a role).
     AUTH_PROVIDER: str = "keycloak"

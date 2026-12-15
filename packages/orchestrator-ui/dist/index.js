@@ -539,6 +539,8 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
     borderRadius: 8,
     padding: "12px 14px",
     background: "var(--surface2, #f8f8f8)",
+    // Paired with the background: an app that sets neither still gets dark text on light.
+    color: "var(--text, #1a1a1a)",
     maxWidth: "80%",
     fontSize: 13
   }, children: [
@@ -566,7 +568,9 @@ function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLabels, fo
             fontSize: 13,
             width: 200,
             border: "1px solid var(--border, #ddd)",
-            borderRadius: 4
+            borderRadius: 4,
+            background: "var(--surface, #fff)",
+            color: "inherit"
           }
         }
       ) : /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { style: { fontWeight: 500 }, children: resolveFieldValue(key, val, formatValue) })
@@ -641,7 +645,7 @@ function ToolCallBadge({ item, resultPreviewLength = 60 }) {
       background: "var(--surface, #f5f5f5)",
       border: "1px solid var(--border, #ddd)",
       fontSize: 12,
-      color: "var(--text-muted, #888)",
+      color: "var(--text-muted, #666)",
       maxWidth: "80%"
     }, children: [
       !item.done ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { style: { animation: "orchestrator-spin 1s linear infinite", display: "inline-block" }, children: "\u27F3" }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: "\u2713" }),
@@ -695,7 +699,7 @@ function InlineFormatted({ text, onNavigate }) {
       parts.push(/* @__PURE__ */ (0, import_jsx_runtime4.jsx)("strong", { children: first[1] }, key++));
     } else if (first === codeMatch) {
       parts.push(
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("code", { style: { background: "var(--surface, #f5f5f5)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("code", { style: { background: "var(--surface, #f5f5f5)", color: "var(--text, #1a1a1a)", padding: "1px 4px", borderRadius: 3, fontSize: 12 }, children: first[1] }, key++)
       );
     } else if (first === linkMatch) {
       const href = normalizeInternalPath(linkMatch[2]);
@@ -741,7 +745,7 @@ function renderMarkdown(text, onNavigate) {
       }
       elements.push(
         /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("table", { style: { borderCollapse: "collapse", margin: "8px 0", fontSize: 13, width: "100%" }, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tr", { children: headers.map((h, j) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", fontWeight: 600 }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tr", { children: headers.map((h, j) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("th", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px", textAlign: "left", background: "var(--surface, #f5f5f5)", color: "var(--text, #1a1a1a)", fontWeight: 600 }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: h, onNavigate }) }, j)) }) }),
           /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tbody", { children: rows.map((row, ri) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("tr", { children: row.map((cell, ci) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("td", { style: { border: "1px solid var(--border, #ddd)", padding: "4px 8px" }, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(InlineFormatted, { text: cell, onNavigate }) }, ci)) }, ri)) })
         ] }, `t${i}`)
       );

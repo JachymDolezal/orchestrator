@@ -65,6 +65,8 @@ export function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLab
       borderRadius: 8,
       padding: '12px 14px',
       background: 'var(--surface2, #f8f8f8)',
+      // Paired with the background: an app that sets neither still gets dark text on light.
+      color: 'var(--text, #1a1a1a)',
       maxWidth: '80%',
       fontSize: 13,
     }}>
@@ -95,6 +97,7 @@ export function ApprovalCard({ item, onConfirm, onWithdraw, toolLabels, fieldLab
                   style={{
                     padding: '2px 6px', fontSize: 13, width: 200,
                     border: '1px solid var(--border, #ddd)', borderRadius: 4,
+                    background: 'var(--surface, #fff)', color: 'inherit',
                   }}
                 />
               ) : (

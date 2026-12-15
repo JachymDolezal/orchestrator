@@ -22,7 +22,7 @@ export function ToolCallBadge({ item, resultPreviewLength = 60 }: ToolCallBadgeP
         background: 'var(--surface, #f5f5f5)',
         border: '1px solid var(--border, #ddd)',
         fontSize: 12,
-        color: 'var(--text-muted, #888)',
+        color: 'var(--text-muted, #666)',
         maxWidth: '80%',
       }}>
         {!item.done ? (

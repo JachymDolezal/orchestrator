@@ -31,7 +31,7 @@ function InlineFormatted({ text, onNavigate }: InlineProps) {
       parts.push(<strong key={key++}>{first[1]}</strong>)
     } else if (first === codeMatch) {
       parts.push(
-        <code key={key++} style={{ background: 'var(--surface, #f5f5f5)', padding: '1px 4px', borderRadius: 3, fontSize: 12 }}>
+        <code key={key++} style={{ background: 'var(--surface, #f5f5f5)', color: 'var(--text, #1a1a1a)', padding: '1px 4px', borderRadius: 3, fontSize: 12 }}>
           {first[1]}
         </code>
       )
@@ -87,7 +87,7 @@ export function renderMarkdown(text: string, onNavigate?: (path: string) => void
           <thead>
             <tr>
               {headers.map((h, j) => (
-                <th key={j} style={{ border: '1px solid var(--border, #ddd)', padding: '4px 8px', textAlign: 'left', background: 'var(--surface, #f5f5f5)', fontWeight: 600 }}>
+                <th key={j} style={{ border: '1px solid var(--border, #ddd)', padding: '4px 8px', textAlign: 'left', background: 'var(--surface, #f5f5f5)', color: 'var(--text, #1a1a1a)', fontWeight: 600 }}>
                   <InlineFormatted text={h} onNavigate={onNavigate} />
                 </th>
               ))}

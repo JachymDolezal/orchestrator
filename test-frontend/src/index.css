@@ -56,6 +56,16 @@
   --ring: oklch(0.556 0 0);
 }
 
+/* The theme variables @bitswan/orchestrator-ui reads, mapped to the tokens above.
+   They resolve on <html>, so they follow light and dark like the tokens do. */
+:root {
+  --surface: var(--muted);
+  --surface2: var(--card);
+  --text: var(--foreground);
+  --text-muted: var(--muted-foreground);
+  --error: var(--destructive);
+}
+
 @media (prefers-color-scheme: dark) {
   :root:not(.light) {
     --background: oklch(0.145 0 0);

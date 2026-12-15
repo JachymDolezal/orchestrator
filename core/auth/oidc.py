@@ -49,7 +49,13 @@ def accepted_issuers() -> list[str]:
 
 
 async def _discover_jwks_uri(issuer: str) -> str:
-    discovery_url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
+    settings = get_settings()
+    base = issuer
+    # In Docker Compose the browser and the orchestrator reach the provider at different
+    # addresses: tokens name the public one, discovery has to use the internal one.
+    if settings.OIDC_DISCOVERY_URL and issuer == settings.OIDC_ISSUER_URL:
+        base = settings.OIDC_DISCOVERY_URL
+    discovery_url = f"{base.rstrip('/')}/.well-known/openid-configuration"
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.get(discovery_url)
         resp.raise_for_status()

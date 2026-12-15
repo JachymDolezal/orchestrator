@@ -324,7 +324,9 @@ orchestrator/
 ├── mcp_example_server/
 │   └── server.py            — Accounts Payable demo MCP server
 ├── scripts/
-│   ├── seed_test_frontend.sh — registers the demo agent and its tool policy
+│   ├── seed_demo.py         — registers the demo agent and its tool policies
+│   ├── bench_overhead.py    — what the orchestrator adds to a tool call
+│   ├── demo_down.sh         — stops the demo and removes its containers, images and data
 │   └── testdb_up.sh / testdb_down.sh — disposable test database
 └── docker-compose.yml       — PostgreSQL 16
 ```

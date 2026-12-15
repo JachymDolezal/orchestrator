@@ -721,7 +721,7 @@ curl -X POST http://localhost:8000/agents \
 # Set AGENT_ID in the frontend component to this value.
 ```
 
-A full working example is `scripts/seed_test_frontend.sh`.
+A full working example is `scripts/seed_demo.py`.
 
 ---
 

@@ -21,12 +21,20 @@ Multi-step demo (exercises create_plan + start_step):
 """
 
 import json
+import os
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from identity import IdentityError, caller_identity
 
-mcp = FastMCP("invoice-processor")
+# The SDK accepts only localhost by default (DNS-rebinding protection); also accept
+# the address the orchestrator uses, e.g. mcp-example:8001 in Docker Compose.
+_self_host = urlsplit(os.environ.get("MCP_SELF_URL", "http://localhost:8001")).netloc
+mcp = FastMCP("invoice-processor", transport_security=TransportSecuritySettings(
+    allowed_hosts=[_self_host, "localhost:*", "127.0.0.1:*"],
+))
 
 #todo make some base server a more robust or something so it can be used as a bitswan component or smt
 

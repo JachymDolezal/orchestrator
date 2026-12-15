@@ -274,7 +274,7 @@ An audit of the codebase found:
       client — PKCE is the only way a browser gets a token.
 - [x] Non-browser callers (seed scripts, CI) authenticate with client credentials
       against a confidential client (`orchestrator-automation`) whose service account
-      holds `admin` — see `scripts/seed_test_frontend.sh`.
+      holds `admin` — see `scripts/seed_demo.py`.
 - [x] Integration guide (`CLAUDE.md`) documents PKCE + client credentials instead of the
       static key.
 - [ ] Every existing host-app frontend (e.g. HR module) migrated off the static key.
