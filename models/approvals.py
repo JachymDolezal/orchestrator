@@ -22,7 +22,6 @@ class ApprovalRecord:
     approver_role: str
     status: ApprovalStatus
     created_at: datetime
-    # todo refactor and rename him to requestion_user_id
     user_id: Optional[str] = None
     roles: list = field(default_factory=list)
     decided_by: Optional[str] = None

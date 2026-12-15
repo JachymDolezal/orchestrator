@@ -36,7 +36,6 @@ mcp = FastMCP("invoice-processor", transport_security=TransportSecuritySettings(
     allowed_hosts=[_self_host, "localhost:*", "127.0.0.1:*"],
 ))
 
-#todo make some base server a more robust or something so it can be used as a bitswan component or smt
 
 # ── Mocked data store ─────────────────────────────────────────────────────────
 

@@ -18,7 +18,6 @@ class Agent:
 
         self.llm_provider = RequestyProvider(settings=self.settings)
 
-    # TODO: make this a normal service and DI not this bullshit
     async def stream_llm(
         self,
         session: Session,

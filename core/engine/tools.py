@@ -109,8 +109,6 @@ async def handle_tool(
         )
         return True
 
-    # TODO: rework this because the risk can be different based on some functionality and we want it to be more modular
-    # Refactor this try except to better handle failures
 
     try:
         if risk == "low":
@@ -285,9 +283,7 @@ async def _escalate(
     Restart-safe: if the server restarts, the /respond endpoint injects
     the result directly and relaunches the loop.
     """
-    # mcp client should be handled better
     policy = mcp_client.declared_policy(server, tool_name)
-    # TODO this has to be done via some service that maps the approval of each tool from identity provider
     if policy is None:
         log.warning("[%s] tool=%s escalation aborted - policy unknown (cache invalidated mid-turn?)",session.session_id,tool_name)
         return f"Tool '{tool_name}' is not available", True

@@ -110,6 +110,19 @@ def test_policy_line_restricted_key_is_not_needed_any_more(client):
     assert policy == {"risk": "high"}
 
 
+@pytest.mark.parametrize("description", [
+    "Does a thing. ::policy::",
+    "Does a thing.\n\n::policy::\n",
+    "Does a thing.\n\n::policy::{not json",
+    "Does a thing.\n\n::policy::[\"high\"]",
+])
+def test_a_missing_or_broken_policy_counts_as_high_risk(client, description):
+    """One badly written tool must not take its server's other tools down with it."""
+    text, policy = client._parse_tool_description(description)
+    assert text == "Does a thing."
+    assert policy == {"risk": "high"}
+
+
 def test_root_cause_unwraps_nested_exception_groups():
     inner = ConnectionError("connection refused")
     wrapped = ExceptionGroup("unhandled errors in a TaskGroup", [ExceptionGroup("inner", [inner])])

@@ -30,7 +30,6 @@ class MCPClient:
 
         self.settings = settings
 
-        # this should be somewhere else I guess
         self._POLICY_MARKER = "::policy::"
         self._VALID_RISK = {"low", "medium", "high"}
         self._DEFAULT_POLICY = {"risk": "high"}
@@ -39,7 +38,6 @@ class MCPClient:
         self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
         # A tool is (server, name), never a name alone: two servers may offer
         # tools of the same name, and each is routed and governed on its own.
-
 
 
     def _parse_tool_description(self, raw: str) -> tuple[str, dict]:
@@ -57,10 +55,9 @@ class MCPClient:
 
         parts = raw.split(self._POLICY_MARKER, 1)
         description = parts[0].strip()
-        policy_raw = parts[1].strip().splitlines()[0].strip()
+        policy_raw = (parts[1].strip().splitlines() or [""])[0].strip()
 
         try:
-            # TODO: handle serialization issues
             policy = json.loads(policy_raw)
             if not isinstance(policy, dict):
                 raise ValueError("policy must be a JSON object")
@@ -116,7 +113,6 @@ class MCPClient:
         agents = await store.agents.list()
         for agent in agents:
             await self.list_tools(self._server_urls(agent.mcp_servers))
-
 
 
     async def list_tools(

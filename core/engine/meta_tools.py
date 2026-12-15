@@ -120,7 +120,6 @@ META_TOOL_SCHEMAS: list[dict] = [
     },
 ]
 
-#todo I dont like this meta tool calling it should be handled differently
 async def handle(
     session: Session,
     store,

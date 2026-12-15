@@ -97,3 +97,19 @@ keycloak/             development realm with the demo users
 scripts/              demo seed and teardown, test database, benchmark
 tests/                unit and integration tests
 ```
+
+## Future work
+
+- **Context management.** A session's history grows without limit and is sent whole on every
+  LLM call; long sessions need summarizing or trimming within a token budget.
+- **Tool selection.** Every tool the user may call is sent on every call; large tool servers
+  need tools loaded on demand or found by search.
+- **Approvals.** Approvers are a role plus an optional webhook; next are approvers mapped from
+  the identity provider, delivery through Slack, e-mail or ticketing, and risk that depends on
+  the arguments (e.g. a payment's amount).
+- **Structure.** The engine, the LLM client and the MCP client as injected services, a flatter
+  agent loop, plans and `ask_user` outside the tool-call path, and MCP sessions reused across calls.
+- **Tool servers.** A reusable base that verifies the identity and declares policies, so a
+  new tool server is only its tools.
+- **Hardening.** One-time identity tokens (`jti` with a replay cache), LLM retries and more
+  provider quirks, and schema migrations.

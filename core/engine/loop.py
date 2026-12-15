@@ -37,8 +37,6 @@ from models.events import (
 from models.messages import ModelMessage, Role
 from models.plan import PlanStatus
 
-#:TODO make this a normal service
-
 
 def _parse_arguments(raw: str | None) -> dict | None:
     """The call's arguments, or None when the model sent something that is not a JSON object."""
@@ -107,19 +105,16 @@ class Engine:
         await session.emit(SessionCompletedEvent(data=SessionCompletedPayload(message="Cancelled.")))
         session.cancel_requested = False
 
-    # todo refactor this loop to have less indentation and simplify some of the functionality
     async def _loop(self, session: Session, store) -> None:
         """Core LLM loop shared by run() and resume()."""
         sid = session.session_id
         # The turn runs for the session's owner, also when an admin posted the message.
         bind_log_context(user_id=session.user_id, session_id=sid)
         try:
-            # TODO: this is not efficient think about some smart tool on demand or search based approaches
             tools, risk_map = await mcp_client.list_tools(session.mcp_servers, roles=session.roles, store=store)
             all_tools = meta_tools.META_TOOL_SCHEMAS + tools
             log.info("[%s] loop started — %d tools available", sid, len(all_tools))
 
-            #TODO : have a proper context manager that will be able to jump into the engine, make it user friendly and efficient -> try to optimize token usage too
             for iteration in range(self.settings.MAX_ITERATIONS):
                 if session.cancel_requested:
                     log.info("[%s] cancel requested — stopping", sid)
@@ -154,7 +149,6 @@ class Engine:
                             counts_for_budget = False
                         else:
                             log.info("[%s] tool %s — dispatching", sid, tool_name)
-                            # TODO: we might want to return the reason so we can log it and work with it better
                             is_error = await handle_tool(session, tool_call_buffer, risk_map, store,
                                                          session.mcp_servers, content=content)
                         content = None
@@ -170,7 +164,6 @@ class Engine:
                                             step_id=failed_step.id,
                                             reason="Tool execution failed.",
                                         )))
-                                # TODO: delete this and have proper context manager
                                 session.failure_budget -= 1
                                 if session.failure_budget <= 0:
                                     log.warning("[%s] failure budget exhausted — requesting summary", sid)
