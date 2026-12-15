@@ -29,7 +29,7 @@
   "clients": [
     {
       "clientId": "dashboard",
-      "name": "Test dashboard",
+      "name": "Demo dashboard",
       "enabled": true,
       "publicClient": true,
       "protocol": "openid-connect",

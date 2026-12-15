@@ -30,10 +30,8 @@ class Agent:
         Emits TextDeltaEvents to the session as chunks arrive.
         Returns (text_buffer, tool_call_list, finish_reason).
 
-        tool_call_list is ordered by call index; each entry has shape
+        tool_call_list is ordered by call index; each entry is
         {"id": str, "name": str, "arguments": str}.
-        Handles parallel tool calls correctly — each call is accumulated
-        in its own buffer keyed by the streaming index.
         """
         messages = []
         if session.system_prompt:

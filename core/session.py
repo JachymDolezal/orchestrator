@@ -51,15 +51,13 @@ class Session:
         # Set for high-risk escalations so the /approvals route can resolve the future
         self.pending_approval_id: Optional[str] = None
 
-        # Background task reference
         self.agent_task: Optional[asyncio.Task] = None
 
-        # Plan tracking
         self.plan: Optional[Plan] = None
         self.cancel_requested: bool = False
         self.failure_budget: int = get_settings().FAILURE_BUDGET
 
-        # SSE pub/sub — each connected client gets its own queue
+        # One queue per connected SSE client
         self._client_queues: list[asyncio.Queue] = []
 
         # Event log for Last-Event-ID replay on reconnect

@@ -11,10 +11,8 @@ A policy belongs to a tool on one MCP server: every single-policy route takes
 the same name (two connectors, two stages of one connector) each need their own
 policy; one never inherits another's.
 
-No row for a (server, tool) means default-deny — see docs/security-requirements.md §3.6.
-Admin-only: these endpoints control who can do what everywhere else in the
-system, so they're gated on the same admin role as everything else in §3.4
-(not a separate "platform-admin" tier yet — see the note in the PR/summary).
+No row for a (server, tool) means default-deny. Admin-only: these routes decide
+who may do what everywhere else.
 """
 
 import logging
@@ -30,7 +28,6 @@ from models.tool_policy import ToolPolicyRecord, effective_risk
 log = logging.getLogger("audit.tool_policy")
 
 router = APIRouter(prefix="/tool-policies", tags=["tool-policies"])
-# The tools themselves, for whoever sets their policies.
 tools_router = APIRouter(prefix="/tools", tags=["tool-policies"])
 
 
@@ -48,7 +45,6 @@ class SetToolPolicyRequest(BaseModel):
     approval_timeout: Optional[int] = Field(default=None, ge=0, le=MAX_APPROVAL_TIMEOUT)
 
 
-# The server whose tool a route is about, exactly as GET /tools lists it.
 ServerParam = Query(..., min_length=1, max_length=2048,
                     description="The MCP server URL the tool is served from, as GET /tools lists it.")
 
@@ -110,9 +106,7 @@ async def set_tool_policy(
 ):
     _require_admin(auth)
 
-    # Fail-closed rule from §3.6: a high-risk tool can never end up allowed
-    # without an approver — reject the write here rather than letting it
-    # silently become an uncallable/unescalatable tool later.
+    # Fail closed: a high-risk tool must not be usable without an approver.
     declared = await mcp_client.resolve_tool_policy(server, tool_name, store)
 
     if declared is None:

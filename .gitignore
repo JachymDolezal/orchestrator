@@ -5,7 +5,7 @@ __pycache__/
 *.pyc
 .venv/
 hrmodule
-test-frontend/node_modules/*
-test-frontend/dist/*
+demo-dashboard/node_modules/*
+demo-dashboard/dist/*
 .env.testfrontend
 node_modules/

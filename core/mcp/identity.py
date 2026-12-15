@@ -3,7 +3,7 @@
 This is NOT the user's OIDC token. It's a small, self-issued ES256 JWT that
 answers exactly one question for the MCP server: "who is this specific tool
 call really for" — so tool code can apply its own object-level (row/record)
-scoping (§3.8).
+scoping.
 
 Asymmetric on purpose (T7): the orchestrator holds the private key
 (MCP_IDENTITY_PRIVATE_KEY, an EC P-256 key in PEM), and a tool server only the

@@ -3,10 +3,7 @@ Escalation approval endpoints.
 
 External systems (Teams bot, Discord bot, email service) call these endpoints
 to respond to high-risk tool approvals. The orchestrator does not own
-notification delivery — it fires a webhook and waits for a callback here.
-
-Auth: same Bearer token for now. When Keycloak is added, the token's role
-claims will be checked against approval_request.approver_role.
+notification delivery - it fires a webhook and waits for a callback here.
 """
 
 import asyncio
@@ -90,14 +87,10 @@ async def get_approval(approval_id: str, store=Depends(get_store), auth=Depends(
 
 @router.get("/{approval_id}/conversation")
 async def get_approval_conversation(approval_id: str, store=Depends(get_store), auth=Depends(require_auth)):
-    """The chat that led to a request, so its approver decides knowing why the
-    agent asked. An approver (a holder of the request's approver role) may read
-    it only while the request is pending: one conversation for one decision,
-    not general access to other people's chats. The requester and admins may
-    always read it. Only what the requester saw is returned: their messages, the
-    agent's answers and the tool calls the agent made, with their arguments and
-    results (the chat shows those too), never the system prompt. Every read is
-    audited."""
+    """The chat that led to a request, so its approver knows why the agent asked.
+    An approver may read it only while the request is pending (one conversation
+    for one decision, not access to other people's chats); the requester and
+    admins always. Never the system prompt. Every read is audited."""
     approval = await store.approvals.get(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
@@ -254,13 +247,9 @@ async def respond_to_approval(
         # Normal path: server is still running, engine is suspended on the future
         session.approval_set_result(outcome)
     else:
-        # Restart path: server restarted, no live future.
-        # Inject the tool result directly into history and relaunch the loop.
+        # Restart path: no live future, so the result goes into the history directly.
         if approved:
-            # The same path as a live approval (re-check, R6). It runs for the
-            # ORIGINAL requester, not the approver: after a restart that
-            # identity comes from the persisted approval record (§3.9), and
-            # the tool is found on the session's own servers.
+            # Runs for the original requester, from the persisted record, not the approver.
             tool_result, _ = await run_approved_call(
                 approval.tool_name, approval.tool_args, body.patched_args, session.mcp_servers,
                 user_id=approval.user_id, roles=approval.roles, store=store, edited_by="Approver",
@@ -284,12 +273,9 @@ async def withdraw_approval(
     auth=Depends(require_auth),
     engine=Depends(get_engine),
 ):
-    """The requester takes back their own pending high-risk request. The call
-    does not run and the agent is told it was withdrawn. Only the person who
-    asked may do this; deciding stays with the approvers (/respond), so this
-    never lets a requester decide their own request in the other direction.
-    It is what ends a request that would otherwise wait for an approver who
-    never comes, which matters most for a tool whose requests never expire."""
+    """The requester takes back their own pending high-risk request: the call
+    does not run. It can only cancel, never approve, so deciding stays with
+    the approvers. It ends a request whose approver never comes."""
     approval = await store.approvals.get(approval_id)
     if approval is None:
         raise HTTPException(status_code=404, detail="Approval not found.")

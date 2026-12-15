@@ -87,11 +87,9 @@ async def get_session_route(session: Session = Depends(_get_session), store=Depe
 
 
 async def _pending_approval(session: Session, store) -> dict | None:
-    """The call the session is waiting on, so a chat opened again later (a
-    reload, another device) can show it: a high-risk request can wait for
-    days, and its requester may withdraw it. A high-risk request is read from
-    the store, so it is there after a restart too; a medium-risk confirmation
-    lives only in the running session."""
+    """The call the session waits on, so a reopened chat can show it. A
+    high-risk request comes from the store and survives a restart; a
+    medium-risk confirmation lives only in the running session."""
     approval = await store.approvals.pending_for_session(session.session_id)
     if approval is not None:
         return {

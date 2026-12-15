@@ -148,7 +148,7 @@ services:
   frontend:
     build:
       context: .
-      dockerfile: test-frontend/Dockerfile
+      dockerfile: demo-dashboard/Dockerfile
     ports:
       - "5173:80"
 

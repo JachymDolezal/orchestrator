@@ -192,7 +192,6 @@ async def _start_step(session: Session, args: dict) -> tuple[str, bool]:
     if session.plan is None:
         return "No active plan. Call create_plan first.", False
 
-    # Capture the currently running step before advancing so we can emit completed
     previously_running = session.plan.current_step()
 
     step = session.plan.start_step(step_id)

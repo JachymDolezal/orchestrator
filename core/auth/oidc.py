@@ -1,11 +1,8 @@
 """OIDC token verification — provider-agnostic, resource-server side.
 
-The orchestrator never performs a login flow — that's the frontend's job as
-the OAuth client. This module only proves one thing about an incoming bearer
-token: was it signed by one of the accepted issuers, for this API's audience
-(OIDC_AUDIENCE, required), and is it still valid. Nothing here is provider-specific;
-it only relies on standard OIDC discovery + JWKS, so swapping providers is a
-config change, not a rewrite.
+The orchestrator never runs a login flow; the frontend does. This module only
+checks that a bearer token was signed by an accepted issuer, for this API's
+audience (OIDC_AUDIENCE), and is still valid, using standard discovery + JWKS.
 
 Accepted issuers: OIDC_ISSUER_URLS (comma-separated), else OIDC_ISSUER_URL.
 Several issuers are for platforms that sign tokens with more than one, such as
@@ -25,10 +22,8 @@ from config import get_settings
 
 log = logging.getLogger(__name__)
 
-# Pinned explicitly — never let a token's own `alg` header decide how it's
-# verified. Honoring an attacker-supplied `alg` (e.g. "none", or switching to
-# an HMAC algorithm and "signing" with our own public key) is the classic JWT
-# verification vulnerability.
+# Pinned: a token's own `alg` header ("none", or HMAC keyed with the public key)
+# must never decide how it is verified.
 _ALGORITHMS = ["RS256"]
 
 # One JWKS client per issuer, built on first use.
@@ -69,9 +64,7 @@ async def _get_jwks_client(issuer: str) -> PyJWKClient:
     """The JWKS client of one accepted issuer, built from its discovered
     jwks_uri once.
 
-    PyJWKClient itself handles per-key caching and refetches automatically
-    when it sees an unknown `kid` (e.g. after the issuer rotates its signing
-    key) — no need to hand-roll that caching/refresh logic here.
+    PyJWKClient refetches on an unknown `kid`, so key rotation needs nothing here.
     """
     client = _jwks_clients.get(issuer)
     if client is not None:
@@ -120,13 +113,9 @@ async def verify_token(token: str) -> dict:
     """Verify a bearer access token and return its validated claims.
 
     Checks that the token names an accepted issuer, then its signature
-    against that issuer's current JWKS, `exp`, `nbf`, `iss` (must equal that
-    issuer exactly), and `aud` (must include OIDC_AUDIENCE) — confirming this
-    token was actually issued for this API, not just by the same issuer for
-    some other app.
-
-    OIDC_AUDIENCE is required: without it every token is refused, so a token
-    the same issuer minted for another client never passes.
+    against that issuer's current JWKS, `exp`, `nbf`, `iss` (exactly that
+    issuer) and `aud` (must include OIDC_AUDIENCE, without which every token
+    is refused): a token the issuer minted for another app never passes.
 
     Raises AuthError on any failure.
     """

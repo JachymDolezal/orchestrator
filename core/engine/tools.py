@@ -56,17 +56,14 @@ async def handle_tool(
     mcp_urls: list[str] | None = None,
     content: str | None = None,
 ) -> bool:
-    """
-    Route a tool call to auto-execution, user confirmation, or escalation.
+    """Run a tool call directly, after the user's confirmation, or after an approver's.
     `content` is text the model streamed before the call, stored with it.
-    Returns True if the tool execution failed (for failure-budget tracking).
-    Approval rejections are not considered failures.
+    True when the call failed (failure budget); a rejection is not a failure.
     """
     call_id = tool_call_buffer["id"]
     tool_name = tool_call_buffer["name"]
     tool_args = json.loads(tool_call_buffer["arguments"] or "{}")
-    # The tool is (server, name): the session's server that offers it decides
-    # whose policy applies. None when no server of the session offers it.
+    # The session's server that offers the tool decides whose policy applies.
     try:
         server = await mcp_client.tool_server(tool_name, mcp_urls)
     except LookupError:
@@ -171,8 +168,7 @@ async def _confirm_with_user(
 ) -> tuple[str, bool]:
     """Medium-risk: pause and wait for the same user via POST /confirm."""
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
-    # Always a fresh record: POST /chat/{id}/confirm resolves exactly this one,
-    # and a leftover from an earlier call must never answer this call.
+    # A fresh record per call, so a leftover from an earlier call never answers this one.
     session.create_approval_future(
         request_id=request_id,
         risk=risk,
@@ -240,14 +236,11 @@ async def run_approved_call(
     edited_by: str,
     server: str = "",
 ) -> tuple[str, bool]:
-    """Run a call a person has approved, for the requester (user_id, roles),
-    on the server it was approved for (`server`; "" = resolve it from the
-    session's servers, for a request recorded before servers were).
+    """Run an approved call for the requester (user_id, roles) on `server`
+    ("" = resolve it from the session's servers).
 
-    Shared by the medium- and high-risk paths and by the restart path of
-    POST /approvals/{id}/respond, so all of them re-check the same way (R6):
-    the requester must still be allowed to use the tool when it runs, not only
-    when it was proposed. The policy may have changed while the call waited.
+    Every approval path ends here, so all re-check the same way (R6): the
+    policy may have changed while the call waited.
     """
     # After a restart the tool cache is empty: list the session's servers so
     # the re-check and the call can find the tool.
@@ -310,8 +303,6 @@ async def _escalate(
                     session.session_id, tool_name)
         return (f"Tool '{tool_name}' needs an approver, but none is configured for it. "
                 f"An administrator has to set one before it can be used."), True
-    # What the approval record and the webhook carry: the tool's declared
-    # policy, with the approver the administrator set.
     policy = {**policy, "approver_role": approver_role}
 
     approval = await store.approvals.create(
@@ -324,15 +315,13 @@ async def _escalate(
         tool_metadata=policy,
         user_id=session.user_id,
         roles=session.roles,
-        # How long it may wait is the administrator's choice per tool.
         timeout_seconds=stored.approval_timeout,
         tool_server=server,
     )
 
     session.pending_tool_call = ToolCallInfo(call_id=call_id, tool=tool_name, args=tool_args)
     session.pending_approval_id = approval.id
-    # Always a fresh record: POST /approvals/{id}/respond resolves it only when
-    # its request_id is this approval's id.
+    # A fresh record: /respond resolves it only when its request_id is this approval's id.
     session.create_approval_future(
         request_id=approval.id,
         risk=risk,
@@ -353,10 +342,8 @@ async def _escalate(
         approval.id, session.session_id, tool_name, tool_args, policy,
     ))
 
-    # Suspended until POST /approvals/{id}/respond resolves the future, the
-    # requester withdraws it (POST /approvals/{id}/withdraw), or it expires:
-    # nobody deciding must not hold the session forever (T6). A tool whose
-    # policy says it never expires waits until one of the first two.
+    # Ends on a decision, a withdrawal or the expiry: nobody deciding must not
+    # hold the session forever (T6).
     future = session.approval_record.future
     timeout = None
     if approval.expires_at is not None:
@@ -441,7 +428,6 @@ async def _fire_webhook(
         "session_id": session_id,
         "tool": tool_name,
         "args": tool_args,
-        # Top-level fields for convenience — the full policy dict is also included
         "risk": policy.get("risk", "high"),
         "approver_role": policy.get("approver_role", ""),
         "policy": policy,

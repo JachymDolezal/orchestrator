@@ -262,7 +262,7 @@ Workflow `body` is plain markdown. Users edit it in the app's Settings UI. The A
 > The orchestrator defines a standard set of React components (approval card, tool badge,
 > markdown renderer, SSE streaming hook) that every integration must use consistently.
 > They ship as the `@bitswan/orchestrator-ui` package (`packages/orchestrator-ui`);
-> `test-frontend/src/ChatPage.tsx` is a working app built on it.
+> `demo-dashboard/src/ChatPage.tsx` is a working app built on it.
 > Do not invent your own approval UI or markdown renderer — use the package.
 
 Generate a self-contained React component. Copy it into the existing app's component directory.
@@ -285,7 +285,7 @@ To wire up a new app:
    **Keep the `orchestrator-audience` mapper** (`included.custom.audience: orchestrator-api`) —
    without it the token's `aud` doesn't include the orchestrator and every call returns 401.
 2. **Login in the frontend** — add `react-oidc-context` and wrap the app in `AuthProvider`.
-   Reference config: `test-frontend/src/authConfig.ts` (PKCE is the library's default for a
+   Reference config: `demo-dashboard/src/authConfig.ts` (PKCE is the library's default for a
    public client).
 3. **Send the token** — the chat component reads `auth.user?.access_token` from `useAuth()`
    and sends it as the bearer (see the template below). Read it at request time, not once at
@@ -294,7 +294,7 @@ To wire up a new app:
 
 For local development without Keycloak, run the orchestrator with `AUTH_DISABLED=true`
 (requires `HOST_URL=127.0.0.1`); any placeholder bearer is then accepted. See
-`test-frontend/.env.example` (`VITE_DEV_NO_AUTH`).
+`demo-dashboard/.env.example` (`VITE_DEV_NO_AUTH`).
 
 ### API contract
 
@@ -693,7 +693,7 @@ After the MCP server is running, register the agent once. `/agents` writes requi
 `admin` realm role. Pick the credential by who is calling:
 
 - **A human** — log in to the dashboard as an admin and create the agent in the admin
-  panel (`test-frontend/src/AdminPanel.tsx`). It uses that admin's own PKCE token, so no
+  panel (`demo-dashboard/src/AdminPanel.tsx`). It uses that admin's own PKCE token, so no
   curl or extra credential is needed.
 - **A script or CI** — use the **client-credentials** grant with a confidential Keycloak
   client whose service account holds `admin`. The dev realm ships one:

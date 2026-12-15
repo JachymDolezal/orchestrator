@@ -77,11 +77,9 @@ class SessionRepository:
         return session
 
     async def get(self, session_id: str) -> Session | None:
-        # Return from hot cache if available (running session)
         if session_id in self._cache:
             return self._cache[session_id]
 
-        # Otherwise load from DB (e.g. after restart)
         async with self._engine.connect() as conn:
             row = await conn.execute(
                 text("SELECT id, state, agent_id, system_prompt, mcp_servers, model, metadata, user_id, roles FROM sessions WHERE id = :id"),
@@ -202,8 +200,7 @@ class SessionRepository:
                 """),
                 {"sid": session_id},
             )
-            # fetchall() while connection is still open; asyncpg deserialises
-            # JSONB columns to Python objects automatically — no json.loads needed
+            # asyncpg already decodes JSONB: no json.loads.
             records = rows.mappings().fetchall()
         return [
             ModelMessage(

@@ -79,7 +79,7 @@ The example server implements an Accounts Payable scenario (invoice listing, app
 uv run python main.py
 ```
 
-**6. Chat** — use the dashboard in `test-frontend/`.
+**6. Chat** — use the dashboard in `demo-dashboard/`.
 
 ### CORS
 

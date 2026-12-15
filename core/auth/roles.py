@@ -13,21 +13,16 @@ from config import get_settings
 
 log = logging.getLogger(__name__)
 
-# Canonical "admin" role — defined once here (core layer, no framework
-# dependency) so api/deps.py, core/mcp/client.py, and core/engine/tools.py
-# all check the same thing instead of each keeping their own copy.
 ADMIN_ROLE = "admin"
 # May create and change agents (their prompt, servers and who may start them),
 # nothing else: not tool policies, risks or approvers (R8). Meant for an
 # automated author such as a platform's coding agent, so it can build agents
 # without holding the admin role.
 AGENT_AUTHOR_ROLE = "agent-author"
-# May set which MCP servers an agent uses, nothing else. Neither an agent
-# author nor this role alone can both write an agent and pick its servers: an
-# agent's servers decide which tools (and which data) it can reach, so a
-# platform hands this role to the component that checks a server belongs with
-# the agent before attaching it (in Bailey, the daemon: one business process
-# per agent). Admins may do it too.
+# May set which MCP servers an agent uses, nothing else. The servers decide which
+# tools and data an agent reaches, so writing an agent and picking its servers are
+# separate rights; a platform gives this one to whatever checks a server belongs
+# with the agent (in Bailey, the daemon).
 CONNECTOR_ADMIN_ROLE = "connector-admin"
 
 

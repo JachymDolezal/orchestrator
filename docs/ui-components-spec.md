@@ -7,7 +7,7 @@ formatting look and behave the same across all integrations.
 ## Status
 
 These components ship as the `@bitswan/orchestrator-ui` package
-(`packages/orchestrator-ui`). `test-frontend/src/ChatPage.tsx` is a working app built
+(`packages/orchestrator-ui`). `demo-dashboard/src/ChatPage.tsx` is a working app built
 on it. Do not design your own approval UI or markdown renderer — import them:
 
 ```tsx
@@ -19,7 +19,7 @@ import { ApprovalCard, ToolCallBadge, useOrchestratorChat } from '@bitswan/orche
 The components read these CSS variables: `--surface`, `--surface2`, `--text`,
 `--text-muted`, `--border`, `--primary`, `--success`, `--error`. Without them they
 fall back to a light theme with dark text. An app with a dark mode must set them,
-or the cards stay light. `test-frontend/src/index.css` maps them to its shadcn tokens.
+or the cards stay light. `demo-dashboard/src/index.css` maps them to its shadcn tokens.
 
 ---
 

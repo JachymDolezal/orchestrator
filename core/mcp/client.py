@@ -35,7 +35,6 @@ class MCPClient:
         self._VALID_RISK = {"low", "medium", "high"}
         self._DEFAULT_POLICY = {"risk": "high"}
 
-        # Per-URL caches. Keys are MCP server base URLs.
         self._tools_cache: dict[str, list[dict]] = {}
         self._policy_cache: dict[str, dict[str, dict]] = {}  # mcp_url → {tool_name: policy}
         # A tool is (server, name), never a name alone: two servers may offer
@@ -46,25 +45,12 @@ class MCPClient:
     def _parse_tool_description(self, raw: str) -> tuple[str, dict]:
         """
         Split a tool description into (llm_visible_description, policy_dict).
+        The ::policy::{"risk": ...} line is stripped, so the model sees only the text.
 
-        Tools embed their policy inline — this is the *only* role-related config
-        that lives in MCP server code (see docs/security-requirements.md §3.5/§3.6):
-
-            Does the useful thing.
-
-            ::policy::{"risk":"high"}
-
-        The ::policy:: line is stripped so the LLM only sees the human description.
-
-        risk: low | medium | high — the tier the tool's author declares. A
-          missing marker, malformed JSON or an unknown value means "high": a
-          tool that does not say how risky it is needs an approver (R2).
-          An administrator can raise it (effective_risk), never the author
-          lower it below the admin's.
-        Who may use the tool and who approves it is never taken from here:
-        both are set by an administrator in the policy store (R8). Keys such
-        as the old `restricted` or `approver_role` are kept in the dict for
-        display only and grant nothing.
+        A missing marker, malformed JSON or an unknown risk means "high": a tool
+        that does not say how risky it is needs an approver (R2). Who may use it
+        and who approves it never come from here but from the policy store (R8);
+        other keys such as `approver_role` are kept for display and grant nothing.
         """
         if self._POLICY_MARKER not in raw:
             return raw.strip(), dict(self._DEFAULT_POLICY)
@@ -140,25 +126,16 @@ class MCPClient:
         store=None,
     ) -> tuple[list[dict], dict[str, str]]:
         """
-        Fetch the tool manifest from one or more MCP servers.
+        Merged (OpenAI-format tools, risk_map) of the servers `mcp_urls`, else
+        MCP_SERVER_URL, else none. Cached per URL. An unreachable server is
+        skipped and not cached: it costs its own tools, not the turn.
 
-        mcp_urls: list of server base URLs. Falls back to settings.MCP_SERVER_URL when empty/None,
-        and to no servers at all when that is empty too.
-        Results are cached per URL. Returns merged (OpenAI-format tools, risk_map).
-        An unreachable server is logged and skipped (not cached, so it is retried
-        on the next call): it costs that server's tools, not the whole turn.
+        A name two servers offer comes from the first in the agent's order, the
+        one tool_server() routes it to: the model must see each name once.
 
-        A name offered by two of these servers is taken from the first one in
-        the list (the order the agent names its servers), the same server
-        tool_server() routes it to; the model must see each name once.
-
-        roles/store: when both are given, the returned tool list is filtered to
-        what `roles` may actually call (see is_tool_allowed) — this is the
-        "don't even show the LLM a tool it can't use" half of §3.7's two-place
-        enforcement; core/engine/tools.py::handle_tool re-checks at execution
-        time regardless. Callers driving a real LLM turn must always pass both;
-        omitting them returns the unfiltered manifest (e.g. admin tooling that
-        wants the full list).
+        With roles and store, only the tools `roles` may call are returned, so
+        the model never sees a tool it cannot use; handle_tool re-checks anyway.
+        A real turn must pass both.
         """
         urls = self._server_urls(mcp_urls)
 
@@ -201,13 +178,10 @@ class MCPClient:
 
     async def is_tool_allowed(self, server: str, tool_name: str, roles: list[str], store) -> bool:
         """
-        True if any of `roles` may call `tool_name` on `server`. Admins always
-        pass. Anyone else needs the administrator's policy for that server's
-        tool (store.tool_policies.get) to list one of their roles, or "*"
-        for any signed-in user. No entry means default-deny: a tool server
-        cannot open its own tool (S4), nor inherit the policy of a same-named
-        tool on another server.
-        See docs/security-requirements.md §3.6/§3.7.
+        True if any of `roles` may call `tool_name` on `server`: admins always,
+        anyone else only if the administrator's policy for that server's tool
+        lists one of their roles, or "*". No policy means default-deny, so a
+        tool server cannot open its own tool (S4).
         """
         if is_admin_role(roles):
             return True
@@ -274,19 +248,13 @@ class MCPClient:
         roles: list[str] | None = None,
         server: str | None = None,
     ) -> str:
-        """Execute a tool on the MCP server that serves it and return its string result.
-
-        mcp_urls: the session's MCP servers (its agent's, else the default) —
-        the tool must come from one of them. The server is resolved per tool
-        (see tool_server), never by joining the list into a URL. `server`, when
-        the caller already resolved it (an approved call runs where it was
+        """Run a tool on one of the session's servers `mcp_urls` and return its result.
+        `server`, when already resolved (an approved call runs where it was
         approved), must be one of them.
 
-        user_id/roles: the ORIGINAL requesting user (not an approver, if this
-        call is resuming after an escalation) — forwarded as a signed identity
-        assertion (§3.9) so the MCP server can apply its own object-level
-        scoping. Every real call site should pass these; omitting them sends no
-        identity header at all rather than an unsigned one.
+        user_id/roles are the requester's, never an approver's, and go to the
+        server as the signed identity. Without them no identity is sent at all,
+        never an unsigned one.
         """
         if server is None:
             mcp_url = await self.tool_server(name, mcp_urls)
@@ -322,8 +290,5 @@ class MCPClient:
                 self._policy_cache.pop(url, None)
 
 
-# The process-wide client. Its caches (tools and declared policies per server)
-# must be shared by every caller — the engine lists tools, the tool handler
-# resolves their server and policy, the reload route invalidates — so callers import this
-# instance rather than constructing their own.
+# One per process: every caller must share its tool and policy caches.
 mcp_client = MCPClient(get_settings())

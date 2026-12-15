@@ -91,9 +91,7 @@ async def create_agent(body: AgentRequest, store=Depends(get_store), auth=Depend
 
 def _visible(agent: AgentRecord, auth: AuthContext) -> bool:
     """A caller sees the agents they may start a session with; those who
-    manage agents see all. Another team's agents, their names, servers and
-    roles, are none of a user's business, and a list a page shows the user
-    holds only agents that will not refuse them."""
+    manage agents see all."""
     return can_manage_agents(auth.roles) or can_use_agent(agent.allowed_roles, auth.roles)
 
 

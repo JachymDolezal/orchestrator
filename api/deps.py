@@ -108,7 +108,7 @@ async def get_session(
     session = await store.sessions.get(session_id)
     # Same 404 whether the session doesn't exist or the caller doesn't own
     # it — a distinguishing 403 would confirm the session ID is real
-    # (enumeration), see docs/security-requirements.md §3.4.
+    # (enumeration).
     if session is None or not owns_or_admin(session.user_id, auth):
         raise HTTPException(status_code=404, detail="Session not found.")
     bind_log_context(session_id=session.session_id)
