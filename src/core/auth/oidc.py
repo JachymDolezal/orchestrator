@@ -5,8 +5,8 @@ checks that a bearer token was signed by an accepted issuer, for this API's
 audience (OIDC_AUDIENCE), and is still valid, using standard discovery + JWKS.
 
 Accepted issuers: OIDC_ISSUER_URLS (comma-separated), else OIDC_ISSUER_URL.
-Several issuers are for platforms that sign tokens with more than one, such as
-Bailey (bailey-auth, and agent-auth on live-dev). Each has its own key set; a
+Several issuers are for platforms that sign their users' tokens with more than
+one issuer. Each has its own key set; a
 token is checked only against the key set of the issuer it names, and only if
 that issuer is accepted.
 """
