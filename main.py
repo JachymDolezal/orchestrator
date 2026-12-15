@@ -5,11 +5,9 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import Depends, FastAPI
 
-logging.basicConfig(
-    level=getattr(logging, os.environ.get("LOG_LEVEL", "INFO").upper(), logging.INFO),
-    format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
-    datefmt="%H:%M:%S",
-)
+from core.logs import configure as configure_logging
+
+configure_logging(os.environ.get("LOG_LEVEL", "INFO"))
 log = logging.getLogger(__name__)
 
 from fastapi.middleware.cors import CORSMiddleware
@@ -121,4 +119,5 @@ if __name__ == "__main__":
         port=settings.PORT,
         reload=True,
         log_level="info",
+        log_config=None,  # uvicorn's own lines go through the JSON root handler
     )

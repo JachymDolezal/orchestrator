@@ -152,7 +152,7 @@ class ApprovalRepository:
         async with self._engine.begin() as conn:
             result = await conn.execute(
                 text("""
-                    UPDATE approval_requests SET status = 'time_out', decided_at = now()
+                    UPDATE approval_requests SET status = 'time_out', decided_by = 'system', decided_at = now()
                     WHERE id = :id AND status = 'pending'
                 """),
                 {"id": approval_id},

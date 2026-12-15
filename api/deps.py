@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from config import get_settings
 from core.auth.oidc import AuthError, verify_token
 from core.auth.roles import get_roles, is_admin_role
+from core.logs import bind as bind_log_context
 from core.session import Session
 from core.store import Store
 from core.engine.loop import Engine
@@ -52,6 +53,12 @@ def owns_or_admin(resource_user_id: str | None, auth: AuthContext) -> bool:
     return resource_user_id is not None and resource_user_id == auth.user_id
 
 
+def _authenticated(request: Request, ctx: AuthContext) -> AuthContext:
+    request.state.auth = ctx
+    bind_log_context(user_id=ctx.user_id)
+    return ctx
+
+
 async def require_auth(
     request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
@@ -62,8 +69,7 @@ async def require_auth(
             user_id=settings.AUTH_DISABLED_USER_ID,
             roles=settings.AUTH_DISABLED_ROLES,
         )
-        request.state.auth = ctx
-        return ctx
+        return _authenticated(request, ctx)
 
     # Service tokens are checked first: they are not JWTs, so OIDC would
     # only reject them. The "service:" prefix keeps a service from ever
@@ -72,8 +78,7 @@ async def require_auth(
     if service is not None:
         name, roles = service
         ctx = AuthContext(user_id=f"service:{name}", roles=roles, kind="service")
-        request.state.auth = ctx
-        return ctx
+        return _authenticated(request, ctx)
 
     try:
         claims = await verify_token(credentials.credentials)
@@ -85,9 +90,7 @@ async def require_auth(
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
     roles = await get_roles(claims, credentials.credentials)
-    ctx = AuthContext(user_id=sub, claims=claims, roles=roles)
-    request.state.auth = ctx
-    return ctx
+    return _authenticated(request, AuthContext(user_id=sub, claims=claims, roles=roles))
 
 
 def get_store(request: Request) -> Store:
@@ -108,6 +111,7 @@ async def get_session(
     # (enumeration), see docs/security-requirements.md §3.4.
     if session is None or not owns_or_admin(session.user_id, auth):
         raise HTTPException(status_code=404, detail="Session not found.")
+    bind_log_context(session_id=session.session_id)
     return session
 
 

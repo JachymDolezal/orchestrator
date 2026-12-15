@@ -221,7 +221,7 @@ def test_medium_risk_waits_for_confirm_and_runs_on_approve(session, store, mcp):
         assert mcp.calls == []
         assert session.approval_record is not None and session.approval_record.risk == "medium"
 
-        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session, REQUESTER)
         return await task
 
     is_error = asyncio.run(scenario())
@@ -234,10 +234,25 @@ def test_medium_risk_waits_for_confirm_and_runs_on_approve(session, store, mcp):
     assert_settled(session)
 
 
+def test_medium_risk_decision_is_audited_with_who_decided(session, store, mcp, caplog):
+    async def scenario():
+        task = await start(session, store, "medium")
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=False), session, REQUESTER)
+        return await task
+
+    with caplog.at_level("INFO", logger="audit.approval"):
+        asyncio.run(scenario())
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "audit.approval"]
+    assert len(lines) == 1
+    assert "tool=mark_invoice_paid" in lines[0]
+    assert "requester=user-1 decision=rejected by=user-1" in lines[0]
+
+
 def test_medium_risk_reject_does_not_run_the_tool(session, store, mcp):
     async def scenario():
         task = await start(session, store, "medium")
-        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=False), session)
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=False), session, REQUESTER)
         return await task
 
     is_error = asyncio.run(scenario())
@@ -252,7 +267,7 @@ def test_medium_risk_runs_with_the_edited_args(session, store, mcp):
     async def scenario():
         task = await start(session, store, "medium")
         edited = {"number": "2026-0103", "paid_on": "2026-11-18"}
-        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True, args=edited), session)
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True, args=edited), session, REQUESTER)
         return await task
 
     asyncio.run(scenario())
@@ -272,7 +287,7 @@ def test_medium_risk_does_not_reuse_a_leftover_record(session, store, mcp):
         assert mcp.calls == []  # still waiting: the stale approval did not run it
         assert session.approval_record.request_id != "old"
 
-        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session, REQUESTER)
         return await task
 
     asyncio.run(scenario())
@@ -337,7 +352,7 @@ def test_high_risk_cannot_be_confirmed_by_the_session_user(session, store, mcp):
     async def scenario():
         task = await start(session, store, "high")
         with pytest.raises(Exception) as exc:
-            await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+            await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session, REQUESTER)
         assert getattr(exc.value, "status_code", None) == 400
         assert mcp.calls == []
         assert not task.done()
@@ -386,7 +401,7 @@ def test_medium_risk_rechecks_permission_when_the_call_runs(session, store, mcp)
     async def scenario():
         task = await start(session, store, "medium")
         mcp.allowed = False   # the administrator removed the user's access meanwhile
-        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session)
+        await chat_routes.post_confirm(chat_routes.ConfirmRequest(approved=True), session, REQUESTER)
         return await task
 
     is_error = asyncio.run(scenario())

@@ -81,7 +81,11 @@ async def get_stream(request: Request, session: Session = Depends(get_session)):
 
 
 @router.post("/{session_id}/confirm")
-async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_session)):
+async def post_confirm(
+    body: ConfirmRequest,
+    session: Session = Depends(get_session),
+    auth: AuthContext = Depends(require_auth),
+):
     if (
         session.approval_record is None
         or session.approval_record.future is None
@@ -90,7 +94,7 @@ async def post_confirm(body: ConfirmRequest, session: Session = Depends(get_sess
     ):
         raise HTTPException(status_code=400, detail="No pending approval.")
 
-    session.approval_set_result({"approved": body.approved, "args": body.args})
+    session.approval_set_result({"approved": body.approved, "args": body.args, "decided_by": auth.user_id})
     return {"status": "ok"}
 
 

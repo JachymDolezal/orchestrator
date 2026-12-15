@@ -13,6 +13,7 @@ from config import Settings
 log = logging.getLogger(__name__)
 from core.engine.llm import Agent
 from core.engine.tools import handle_tool
+from core.logs import bind as bind_log_context
 from core.mcp.client import mcp_client
 from core.session import Session, SessionState
 from models.events import (
@@ -78,6 +79,8 @@ class Engine:
     async def _loop(self, session: Session, store) -> None:
         """Core LLM loop shared by run() and resume()."""
         sid = session.session_id
+        # The turn runs for the session's owner, also when an admin posted the message.
+        bind_log_context(user_id=session.user_id, session_id=sid)
         try:
             # TODO: this is not efficient think about some smart tool on demand or search based approaches
             tools, risk_map = await mcp_client.list_tools(session.mcp_servers, roles=session.roles, store=store)

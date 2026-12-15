@@ -274,6 +274,7 @@ def test_R7_expired_approval_cannot_be_approved(h):
         assert h.tools.calls_to("pay_supplier") == []
         approval = (await h.api("GET", f"/approvals/{approval_id}", user="bob")).json()
         assert approval["status"] == "time_out"
+        assert approval["decided_by"] == "system"
         assert approval["decided_at"] is not None
     h.run(scenario)
 

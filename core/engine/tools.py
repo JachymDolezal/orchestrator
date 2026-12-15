@@ -40,6 +40,13 @@ def audit_decision(approval: ApprovalRecord, decision: str, decided_by: str, rea
                f" reason={reason!r}" if reason else "")
 
 
+def audit_confirmation(session: Session, request_id: str, tool_name: str, server: str,
+                       decision: str, decided_by: str) -> None:
+    """The medium-risk counterpart of audit_decision, in the same format (R10)."""
+    audit.info("approval=%s tool=%s server=%s requester=%s decision=%s by=%s",
+               request_id, tool_name, server or "-", session.user_id, decision, decided_by)
+
+
 async def handle_tool(
     session: Session,
     tool_call_buffer: dict,
@@ -187,6 +194,8 @@ async def _confirm_with_user(
     session.set_state(SessionState.active)
 
     decision = "approved" if outcome["approved"] else "rejected"
+    audit_confirmation(session, request_id, tool_name, server, decision,
+                       outcome.get("decided_by") or session.user_id)
     await session.emit(ApprovalResolvedEvent(data=ApprovalResolvedPayload(
         request_id=request_id,
         decision=decision,
