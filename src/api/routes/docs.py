@@ -12,7 +12,7 @@ from fastapi.responses import PlainTextResponse
 
 router = APIRouter(prefix="/docs", tags=["docs"])
 
-_ROOT = pathlib.Path(__file__).parent.parent.parent  # repo root
+_ROOT = pathlib.Path(__file__).parents[3]  # repo root
 
 _DOCS: dict[str, dict] = {
     "integration": {

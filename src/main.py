@@ -115,6 +115,7 @@ app.add_middleware(
 if __name__ == "__main__":
     uvicorn.run(
         "main:app",
+        app_dir=os.path.dirname(os.path.abspath(__file__)),
         host=settings.HOST_URL,
         port=settings.PORT,
         reload=True,

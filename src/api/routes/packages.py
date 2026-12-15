@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse
 
 router = APIRouter(prefix="/packages", tags=["packages"])
 
-_PACKAGES_DIR = pathlib.Path(__file__).parent.parent.parent / "packages"
+_PACKAGES_DIR = pathlib.Path(__file__).parents[3] / "packages"
 
 _KNOWN = {
     "orchestrator-ui-latest.tgz": {

@@ -945,7 +945,7 @@ The typical workflow:
 cd mcp-server && uv run python main.py
 
 # 2. Start the orchestrator
-cd orchestrator && uv run python main.py
+cd orchestrator && uv run python src/main.py
 
 # 3. Register the agent (one-time) — via the admin panel, or with a
 #    client-credentials token (see "Agent Registration")
