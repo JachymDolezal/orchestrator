@@ -23,7 +23,7 @@ flowchart TB
     end
 
     subgraph escsvc["Escalation — current: webhook stub / admin panel"]
-        WH["Webhook receiver<br/>(scripts/webhook_approver.py)"]
+        WH["Webhook receiver"]
         ESC["PLANNED: escalation service<br/>own service credential"]
         NOTIFY["PLANNED: Slack / email / ticketing"]
     end

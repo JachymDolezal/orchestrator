@@ -79,17 +79,7 @@ The example server implements an Accounts Payable scenario (invoice listing, app
 uv run python main.py
 ```
 
-**6. Chat** (terminal 3)
-```bash
-uv run python scripts/chat.py --session my-session
-```
-With `AUTH_DISABLED=true`, the CLI's default placeholder token works. With OIDC on, pass a
-real access token via `--token` or `ORCHESTRATOR_TOKEN`.
-
-**7. (Optional) Start the webhook approver** (terminal 4) — handles high-risk escalations:
-```bash
-uv run python scripts/webhook_approver.py
-```
+**6. Chat** — use the dashboard in `test-frontend/`.
 
 ### CORS
 
@@ -334,9 +324,7 @@ orchestrator/
 ├── mcp_example_server/
 │   └── server.py            — Accounts Payable demo MCP server
 ├── scripts/
-│   ├── chat.py              — interactive CLI client
-│   ├── webhook_approver.py  — demo webhook receiver for high-risk approvals
-│   ├── test_basic_chat.py   — integration test (low-risk tool)
-│   └── test_tool_confirm.py — integration test (approval flow)
+│   ├── seed_test_frontend.sh — registers the demo agent and its tool policy
+│   └── testdb_up.sh / testdb_down.sh — disposable test database
 └── docker-compose.yml       — PostgreSQL 16
 ```

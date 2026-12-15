@@ -11,8 +11,8 @@ often the configured `approver_role`), **Finance Manager** (`approver_role`
 for `process_payment`; deliberately not a `manager`), **Admin** (bypasses all tool
 restrictions, owns tool role policy and agent config), **External Approver**
 (planned: resolves high-risk escalations via the escalation service — today
-escalations are resolved via `scripts/webhook_approver.py` or the dashboard's
-admin panel).
+escalations are resolved by any webhook receiver that calls `/respond`, or in the
+dashboard's admin panel).
 
 1. [Use case diagram](#1-use-case-diagram)
 2. Sequence diagrams
@@ -261,7 +261,7 @@ sequenceDiagram
     participant FE as Dashboard (chat)
     participant ORCH as Orchestrator
     participant DB as Database
-    participant WH as Webhook receiver<br/>(scripts/webhook_approver.py)
+    participant WH as Webhook receiver
     participant ADM as Dashboard<br/>Admin → Pending approvals
     actor Approver
     participant MCP as MCP Server
@@ -375,7 +375,7 @@ flowchart TB
     end
 
     subgraph escsvc["Escalation — current: webhook stub / admin panel"]
-        WH["Webhook receiver<br/>(scripts/webhook_approver.py)"]
+        WH["Webhook receiver"]
         ESC["PLANNED: escalation service<br/>own service credential"]
         NOTIFY["PLANNED: Slack / email / ticketing"]
     end
@@ -409,4 +409,4 @@ flowchart TB
 **Trust boundary notes:**
 - `browser -> core`: the only internet-facing hop; gets full OIDC/JWT verification on every request.
 - `core -> mcplayer`: network-restricted (only the orchestrator can reach MCP ports) *and* carries a signed identity assertion — isolation alone is a mitigation, not a substitute for verification (§3.9).
-- `escsvc` (**planned**): a genuinely separate, swappable deployable per customer — trusted via its own service credential, not the network path it arrived on. Today: a best-effort webhook to `scripts/webhook_approver.py`, which calls `/respond` like any user.
+- `escsvc` (**planned**): a genuinely separate, swappable deployable per customer — trusted via its own service credential, not the network path it arrived on. Today: a best-effort webhook to any receiver, which calls `/respond` like any user.

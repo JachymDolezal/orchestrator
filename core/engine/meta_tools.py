@@ -21,6 +21,8 @@ from models.events import (
     PlanStepStartedPayload,
     SessionAwaitingInputEvent,
     SessionAwaitingInputPayload,
+    TextDeltaEvent,
+    TextDeltaPayload,
     ToolCallResultEvent,
     ToolCallResultPayload,
     ToolCallStartedEvent,
@@ -132,6 +134,9 @@ async def handle(
 
     Returns True if the loop should stop after this call (ask_user case).
     """
+    if tool_name == "ask_user":
+        return await _ask_user(session, store, call_id, tool_args)
+
     assistant_msg = ModelMessage(
         role=Role.assistant,
         tool_calls=[{
@@ -151,8 +156,6 @@ async def handle(
         result, stop = await _create_plan(session, tool_args)
     elif tool_name == "start_step":
         result, stop = await _start_step(session, tool_args)
-    elif tool_name == "ask_user":
-        result, stop = await _ask_user(session, tool_args)
     else:
         result, stop = f"Unknown meta-tool: {tool_name}", False
 
@@ -208,10 +211,27 @@ async def _start_step(session: Session, args: dict) -> tuple[str, bool]:
     return f"Step '{step_id}' started.", False
 
 
-async def _ask_user(session: Session, args: dict) -> tuple[str, bool]:
+async def _ask_user(session: Session, store, call_id: str, args: dict) -> bool:
+    """The question is shown as the assistant's text, not as a tool call:
+    it is how the model talks to the user."""
     question = args.get("question", "")
+    assistant_msg = ModelMessage(
+        role=Role.assistant,
+        content=question,
+        tool_calls=[{
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "ask_user", "arguments": json.dumps(args)},
+        }],
+    )
+    tool_msg = ModelMessage(role=Role.tool, content="Waiting for user response.", tool_call_id=call_id)
+    for msg in (assistant_msg, tool_msg):
+        session.messages.append(msg)
+        await store.sessions.add_message(session.session_id, msg)
+
+    await session.emit(TextDeltaEvent(data=TextDeltaPayload(text=question)))
     session.set_state(SessionState.awaiting_input)
     await session.emit(SessionAwaitingInputEvent(data=SessionAwaitingInputPayload(
         question=question,
     )))
-    return "Waiting for user response.", True
+    return True
