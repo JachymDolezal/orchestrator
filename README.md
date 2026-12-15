@@ -43,7 +43,7 @@ uv sync
 docker compose up -d postgres keycloak
 # .env: uncomment the "host" section of .env.example and generate MCP_IDENTITY_PRIVATE_KEY
 uv run python mcp_example_server/server.py      # terminal 1, :8001
-uv run python main.py                           # terminal 2, :8000
+uv run python src/main.py                       # terminal 2, :8000
 uv run python scripts/seed_demo.py              # once: the demo agent and its tool policies
 cd demo-dashboard && cp .env.example .env && npm ci && npm run dev    # :5173
 ```
@@ -66,7 +66,7 @@ component, the SSE events and the full API reference. The chat UI comes from the
 
 ## Configuration
 
-Settings are environment variables (or `.env`); all of them are in [`config.py`](config.py).
+Settings are environment variables (or `.env`); all of them are in [`src/config.py`](src/config.py).
 The main ones:
 
 | Variable | Meaning |
@@ -85,11 +85,13 @@ version must be recreated.
 ## Repository
 
 ```
-api/                  HTTP routes and auth dependencies
-core/engine/          the agent loop, LLM streaming, tool execution and approvals
-core/mcp/             MCP client and the identity tokens for tool servers
-core/auth/            token verification and role mapping
-core/store/           PostgreSQL repositories
+src/                  the orchestrator (entry point main.py, settings config.py)
+  api/                HTTP routes and auth dependencies
+  core/engine/        the agent loop, LLM streaming, tool execution and approvals
+  core/mcp/           MCP client and the identity tokens for tool servers
+  core/auth/          token verification and role mapping
+  core/store/         PostgreSQL repositories
+  db/, models/        schema and data models
 mcp_example_server/   accounts-payable tool server used by the demo
 demo-dashboard/       React demo app: chat, approvals, admin panel
 packages/orchestrator-ui/   React components and hooks for the chat UI
