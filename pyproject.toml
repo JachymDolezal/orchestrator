@@ -1,14 +1,28 @@
 [project]
 name = "orchestrator"
 version = "0.1.0"
-description = "Add your description here"
+description = "Runs AI agents whose tool calls are governed by per-tool policies and human approvals"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.135.1",
     "httpx>=0.28.1",
-    "litellm>=1.82.0",
     "mcp>=1.0.0",
     "pydantic-settings>=2.0.0",
     "uvicorn>=0.41.0",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29",
+    "pyjwt[crypto]>=2.11.0",
+    "openai>=2.26.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

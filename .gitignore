@@ -1,4 +1,11 @@
 .env
+.env.test
+.env.testfrontend
 __pycache__/
 *.pyc
 .venv/
+hrmodule
+demo-dashboard/node_modules/*
+demo-dashboard/dist/*
+.env.testfrontend
+node_modules/
