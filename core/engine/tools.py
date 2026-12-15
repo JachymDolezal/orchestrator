@@ -54,9 +54,11 @@ async def handle_tool(
     risk_map: dict[str, str],
     store,
     mcp_urls: list[str] | None = None,
+    content: str | None = None,
 ) -> bool:
     """
     Route a tool call to auto-execution, user confirmation, or escalation.
+    `content` is text the model streamed before the call, stored with it.
     Returns True if the tool execution failed (for failure-budget tracking).
     Approval rejections are not considered failures.
     """
@@ -76,6 +78,7 @@ async def handle_tool(
 
     assistant_msg = ModelMessage(
         role=Role.assistant,
+        content=content,
         tool_calls=[{
             "id": call_id,
             "type": "function",

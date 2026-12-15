@@ -12,7 +12,7 @@ from config import Settings
 
 log = logging.getLogger(__name__)
 from core.engine.llm import Agent
-from core.engine.tools import handle_tool
+from core.engine.tools import _record_tool_result as record_tool_result, handle_tool
 from core.logs import bind as bind_log_context
 from core.mcp.client import mcp_client
 from core.session import Session, SessionState
@@ -31,11 +31,41 @@ from models.events import (
     SessionCompletedPayload,
     SessionIterationLimitEvent,
     SessionIterationLimitPayload,
+    ToolCallStartedEvent,
+    ToolCallStartedPayload,
 )
 from models.messages import ModelMessage, Role
 from models.plan import PlanStatus
 
 #:TODO make this a normal service
+
+
+def _parse_arguments(raw: str | None) -> dict | None:
+    """The call's arguments, or None when the model sent something that is not a JSON object."""
+    try:
+        args = json.loads(raw or "{}")
+    except ValueError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
+async def _record_bad_arguments(session: Session, store, tool_call_buffer: dict, content: str | None) -> None:
+    """Answer the call with an error the model can correct, instead of ending the turn."""
+    call_id, tool_name = tool_call_buffer["id"], tool_call_buffer["name"]
+    # The history keeps "{}": some providers parse stored arguments and would refuse the raw text.
+    assistant_msg = ModelMessage(role=Role.assistant, content=content, tool_calls=[{
+        "id": call_id, "type": "function", "function": {"name": tool_name, "arguments": "{}"},
+    }])
+    session.messages.append(assistant_msg)
+    await store.sessions.add_message(session.session_id, assistant_msg)
+    await session.emit(ToolCallStartedEvent(data=ToolCallStartedPayload(call_id=call_id, tool=tool_name, args={})))
+    raw = (tool_call_buffer.get("arguments") or "")[:200]
+    await record_tool_result(
+        session, call_id, tool_name,
+        f"Tool '{tool_name}' was not called: its arguments were not a valid JSON object ({raw!r}). "
+        f"Call it again with valid JSON arguments.",
+        store,
+    )
 
 class Engine:
     def __init__(self, settings: Settings):
@@ -44,6 +74,8 @@ class Engine:
 
     async def run(self, session: Session, user_message: str, store) -> None:
         """Entry point: append user message then run the LLM loop."""
+        # A cancel that arrived after the previous turn had already finished must not stop this one.
+        session.cancel_requested = False
         msg = ModelMessage(role=Role.user, content=user_message)
         session.messages.append(msg)
         await store.sessions.add_message(session.session_id, msg)
@@ -89,31 +121,45 @@ class Engine:
 
             #TODO : have a proper context manager that will be able to jump into the engine, make it user friendly and efficient -> try to optimize token usage too
             for iteration in range(self.settings.MAX_ITERATIONS):
+                if session.cancel_requested:
+                    log.info("[%s] cancel requested — stopping", sid)
+                    await self._cancel(session, store)
+                    return
                 log.info("[%s] iteration %d — calling LLM", sid, iteration + 1)
-                # TODO: find if we can have finish_reason enum based on the provider or something because it can be also a problem + its sus
                 text_buffer, tool_call_list, finish_reason = await self.llm.stream_llm(session, all_tools)
                 log.info("[%s] LLM done — finish_reason=%s tool_calls=%d", sid, finish_reason, len(tool_call_list))
 
-                if finish_reason == "tool_calls" and tool_call_list:
+                # Not finish_reason: some providers report "stop" for a reply that calls tools.
+                if tool_call_list:
+                    # Text the user already saw streamed goes with the first call, so the history
+                    # keeps it without two assistant messages in a row (strict providers reject that).
+                    content = text_buffer or None
                     for tool_call_buffer in tool_call_list:
                         call_id = tool_call_buffer["id"]
                         tool_name = tool_call_buffer["name"]
-                        # todo handle exception
-                        tool_args = json.loads(tool_call_buffer.get("arguments") or "{}")
+                        tool_args = _parse_arguments(tool_call_buffer.get("arguments"))
+                        counts_for_budget = True
 
-                        if tool_name in meta_tools.META_TOOL_NAMES:
+                        if tool_args is None:
+                            log.warning("[%s] tool %s — arguments are not a JSON object", sid, tool_name)
+                            await _record_bad_arguments(session, store, tool_call_buffer, content)
+                            is_error = True
+                        elif tool_name in meta_tools.META_TOOL_NAMES:
                             log.info("[%s] meta-tool %s", sid, tool_name)
-                            stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args)
+                            stop = await meta_tools.handle(session, store, call_id, tool_name, tool_args, content=content)
                             if stop:
                                 log.info("[%s] awaiting_input (ask_user)", sid)
-                                #TODO this is weird thing that can cause some issues we might we need to debug this
                                 await store.sessions.set_state(session.session_id, "awaiting_input")
                                 return
+                            counts_for_budget = False
                         else:
                             log.info("[%s] tool %s — dispatching", sid, tool_name)
                             # TODO: we might want to return the reason so we can log it and work with it better
-                            is_error = await handle_tool(session, tool_call_buffer, risk_map, store, session.mcp_servers)
+                            is_error = await handle_tool(session, tool_call_buffer, risk_map, store,
+                                                         session.mcp_servers, content=content)
+                        content = None
 
+                        if counts_for_budget:
                             if is_error:
                                 log.warning("[%s] tool %s failed — budget remaining: %d", sid, tool_name, session.failure_budget - 1)
                                 if session.plan:
@@ -131,15 +177,14 @@ class Engine:
                                     await self._exhaust_budget(session, store)
                                     return
                             else:
-                                # TODO: check if failure budget counts for rejects etc.
+                                # A rejection, expiry or withdrawal is not a failure: a person decided.
                                 session.failure_budget = self.settings.FAILURE_BUDGET
 
-                            if session.cancel_requested:
-                                log.info("[%s] cancel requested — stopping", sid)
-                                await self._cancel(session, store)
-                                return
+                        if session.cancel_requested:
+                            log.info("[%s] cancel requested — stopping", sid)
+                            await self._cancel(session, store)
+                            return
                 else:
-                    # TODO: handle cancel in all cases of loop not only in tool calling
                     # LLM produced text — normal completion
                     log.info("[%s] completed — text response, no tool calls", sid)
                     if text_buffer:

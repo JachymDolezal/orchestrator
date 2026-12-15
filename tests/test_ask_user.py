@@ -47,3 +47,20 @@ def test_question_is_stored_so_it_shows_in_history_and_the_model_sees_it():
     assert json.loads(assistant.tool_calls[0]["function"]["arguments"]) == {"question": "Which invoice?"}
     assert tool.role == Role.tool and tool.tool_call_id == "call-1"
     assert session.messages == [assistant, tool]
+
+
+def test_text_streamed_before_the_question_stays_in_front_of_it():
+    session, store = Session("s1"), FakeStore()
+    asyncio.run(meta_tools.handle(session, store, "call-1", "ask_user", {"question": "Which?"}, content="I found two."))
+
+    assert store.sessions.saved[0].content == "I found two.\n\nWhich?"
+    assert session._event_log[0].data.text == "\n\nWhich?"
+
+
+def test_other_meta_tools_keep_the_streamed_text_with_their_call():
+    session, store = Session("s1"), FakeStore()
+    args = {"goal": "g", "steps": [{"id": "1", "description": "d"}]}
+    asyncio.run(meta_tools.handle(session, store, "call-1", "create_plan", args, content="Planning."))
+
+    assistant = store.sessions.saved[0]
+    assert assistant.content == "Planning." and assistant.tool_calls[0]["function"]["name"] == "create_plan"

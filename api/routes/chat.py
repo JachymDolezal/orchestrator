@@ -99,7 +99,7 @@ async def post_confirm(
 
 
 @router.post("/{session_id}/cancel")
-async def cancel_session(session: Session = Depends(get_session)):
+async def cancel_session(session: Session = Depends(get_session), auth: AuthContext = Depends(require_auth)):
     """
     Request a light cancellation. The loop finishes the current tool call,
     then stops cleanly. The session history is preserved for follow-up messages.
@@ -107,4 +107,9 @@ async def cancel_session(session: Session = Depends(get_session)):
     if not session.is_busy():
         raise HTTPException(status_code=400, detail="Session is not running.")
     session.cancel_requested = True
+    # A pending medium-risk confirmation would hold the turn until answered: cancel answers it
+    # with a rejection. A high-risk request stays; the requester withdraws it.
+    record = session.approval_record
+    if record is not None and record.risk == "medium" and record.future is not None and not record.future.done():
+        session.approval_set_result({"approved": False, "args": None, "decided_by": auth.user_id})
     return {"status": "ok"}

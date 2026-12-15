@@ -250,6 +250,50 @@ def test_medium_risk_decision_is_audited_with_who_decided(session, store, mcp, c
     assert "requester=user-1 decision=rejected by=user-1" in lines[0]
 
 
+def test_cancel_answers_a_pending_medium_confirmation_with_a_rejection(session, store, mcp, caplog):
+    async def scenario():
+        task = await start(session, store, "medium")
+        await chat_routes.cancel_session(session, REQUESTER)
+        return await task
+
+    with caplog.at_level("INFO", logger="audit.approval"):
+        is_error = asyncio.run(scenario())
+
+    assert is_error is False
+    assert mcp.calls == []
+    assert "rejected" in last_tool_result(store)
+    assert session.cancel_requested is True  # the loop stops the turn after this call
+    assert_settled(session)
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "audit.approval"]
+    assert "decision=rejected by=user-1" in line
+
+
+def test_cancel_leaves_a_pending_high_risk_request_waiting(session, store, mcp):
+    async def scenario():
+        task = await start(session, store, "high")
+        await chat_routes.cancel_session(session, REQUESTER)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        still_waiting = not task.done()
+        task.cancel()
+        return still_waiting
+
+    assert asyncio.run(scenario()) is True
+    (approval,) = store.approvals.rows.values()
+    assert approval.status == ApprovalStatus.pending
+    assert mcp.calls == []
+
+
+def test_text_streamed_before_a_tool_call_is_stored_with_the_call(session, store, mcp):
+    call = tool_call()
+    asyncio.run(tools.handle_tool(session, call, {call["name"]: "low"}, store, session.mcp_servers,
+                                  content="Marking it paid."))
+
+    assistant = store.sessions.messages[0]
+    assert assistant.content == "Marking it paid."
+    assert assistant.tool_calls[0]["id"] == "call-1"
+
+
 def test_medium_risk_reject_does_not_run_the_tool(session, store, mcp):
     async def scenario():
         task = await start(session, store, "medium")

@@ -127,6 +127,7 @@ async def handle(
     call_id: str,
     tool_name: str,
     tool_args: dict,
+    content: str | None = None,
 ) -> bool:
     """
     Handle a meta-tool call. Records messages and emits events exactly like a
@@ -135,10 +136,11 @@ async def handle(
     Returns True if the loop should stop after this call (ask_user case).
     """
     if tool_name == "ask_user":
-        return await _ask_user(session, store, call_id, tool_args)
+        return await _ask_user(session, store, call_id, tool_args, content)
 
     assistant_msg = ModelMessage(
         role=Role.assistant,
+        content=content,
         tool_calls=[{
             "id": call_id,
             "type": "function",
@@ -211,13 +213,14 @@ async def _start_step(session: Session, args: dict) -> tuple[str, bool]:
     return f"Step '{step_id}' started.", False
 
 
-async def _ask_user(session: Session, store, call_id: str, args: dict) -> bool:
+async def _ask_user(session: Session, store, call_id: str, args: dict, content: str | None = None) -> bool:
     """The question is shown as the assistant's text, not as a tool call:
-    it is how the model talks to the user."""
+    it is how the model talks to the user. `content` is text streamed before it."""
     question = args.get("question", "")
+    shown = f"\n\n{question}" if content else question
     assistant_msg = ModelMessage(
         role=Role.assistant,
-        content=question,
+        content=(content or "") + shown,
         tool_calls=[{
             "id": call_id,
             "type": "function",
@@ -229,7 +232,7 @@ async def _ask_user(session: Session, store, call_id: str, args: dict) -> bool:
         session.messages.append(msg)
         await store.sessions.add_message(session.session_id, msg)
 
-    await session.emit(TextDeltaEvent(data=TextDeltaPayload(text=question)))
+    await session.emit(TextDeltaEvent(data=TextDeltaPayload(text=shown)))
     session.set_state(SessionState.awaiting_input)
     await session.emit(SessionAwaitingInputEvent(data=SessionAwaitingInputPayload(
         question=question,

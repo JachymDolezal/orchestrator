@@ -1,6 +1,7 @@
 """LLM streaming wrapper — one turn of the agentic loop."""
 
 import logging
+import uuid
 
 from core.providers.requesty import RequestyProvider
 
@@ -44,13 +45,17 @@ class Agent:
                 session.session_id, model, len(messages), len(tools))
 
 
-        response = await self.llm_provider.acompletion(messages,tools)
+        response = await self.llm_provider.acompletion(messages, tools, model)
 
         text_buffer = ""
         tool_call_map: dict[int, dict] = {}  # streaming index → buffer
+        index_of_id: dict[str, int] = {}
+        last_index = 0
         finish_reason: str | None = None
 
         async for chunk in response:
+            if not chunk.choices:  # e.g. a final usage-only chunk
+                continue
             choice = chunk.choices[0]
             delta = choice.delta
 
@@ -63,7 +68,18 @@ class Agent:
 
             if delta.tool_calls:
                 for tc in delta.tool_calls:
-                    idx = tc.index if tc.index is not None else 0
+                    # Some providers send no index: a new id then starts a new call.
+                    if tc.index is not None:
+                        idx = tc.index
+                    elif tc.id and tc.id not in index_of_id:
+                        idx = max(tool_call_map, default=-1) + 1
+                    elif tc.id:
+                        idx = index_of_id[tc.id]
+                    else:
+                        idx = last_index
+                    last_index = idx
+                    if tc.id:
+                        index_of_id[tc.id] = idx
                     if idx not in tool_call_map:
                         tool_call_map[idx] = {"id": "", "name": "", "arguments": ""}
                     buf = tool_call_map[idx]
@@ -76,4 +92,8 @@ class Agent:
                             buf["arguments"] += tc.function.arguments
 
         tool_call_list = [tool_call_map[i] for i in sorted(tool_call_map)]
+        # Some providers send no id; a call and its result must still match in the history.
+        for buf in tool_call_list:
+            if not buf["id"]:
+                buf["id"] = f"call_{uuid.uuid4().hex[:24]}"
         return text_buffer, tool_call_list, finish_reason

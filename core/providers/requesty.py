@@ -12,9 +12,9 @@ class RequestyProvider:
         self.model = settings.LLM_MODEL
 
 
-    async def acompletion(self, messages, tools):
+    async def acompletion(self, messages, tools, model=None):
         stream = await self.client.chat.completions.create(
-            model=self.model,
+            model=model or self.model,
             messages=messages,
             tools=tools,
             stream=True
